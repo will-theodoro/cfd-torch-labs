@@ -9,6 +9,8 @@ setup_project.py
 data/raw/
 data/processed/
 outputs/checkpoints/
+outputs/figures/
+
 *.pt
 *.pth
 *.h5
