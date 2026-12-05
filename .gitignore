@@ -1,0 +1,17 @@
+# Python e ambientes
+__pycache__/
+*.py[cod]
+.venv/
+
+setup_project.py
+
+# Dados pesados de CFD e checkpoints
+data/raw/
+data/processed/
+outputs/checkpoints/
+*.pt
+*.pth
+*.h5
+*.vtu
+*.vtk
+*.npz

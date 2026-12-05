@@ -1,0 +1,18 @@
+experiment_name: "cavity_flow_re100"
+seed: 42
+
+physics:
+  reynolds: 100.0
+  rho: 1.0
+  nu: 0.01  # Viscosidade cinemática
+
+model:
+  in_dim: 2       # (x, y)
+  out_dim: 3      # (u, v, p)
+  hidden_dim: 64
+  num_layers: 5
+
+training:
+  epochs: 5000
+  lr: 1.0e-3
+  n_collocation: 10000
