@@ -1,4 +1,4 @@
-"""End-to-end TBNN training, leave-Re-out validation, and diagnostic export pipeline."""
+"""End-to-end TBNN training, UQ calibration, leave-Re-out validation, and a posteriori duct RANS."""
 
 from __future__ import annotations
 
@@ -14,7 +14,10 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, TensorDataset
 
-from src.benchmarks.duct_anisotropy import evaluate_anisotropy_predictions
+from src.benchmarks.duct_anisotropy import (
+    evaluate_anisotropy_predictions,
+    evaluate_uq_calibration,
+)
 from src.core.registry import MODEL_REGISTRY
 from src.data.turbulence_dataset import (
     TurbulenceCase,
@@ -23,11 +26,13 @@ from src.data.turbulence_dataset import (
     prepare_tbnn_features,
 )
 from src.models.tbnn import BaseTBNN, BoussinesqBaseline
+from src.models.tbnn_uq import DeepEnsembleTBNN, HeteroscedasticTBNN
 from src.physics.turbulence.realizability import (
     project_realizable,
     realizability_penalty_loss,
     realizability_violation_rate,
 )
+from src.solvers.duct_secondary_rans import evaluate_aposteriori_duct_flow
 from src.tbnn_config import (
     TBNNExperimentConfig,
     save_tbnn_config,
@@ -42,9 +47,11 @@ from src.utils.reproducibility import (
 )
 from src.utils.tbnn_visualization import (
     plot_anisotropy_parity,
+    plot_aposteriori_secondary_flow,
     plot_barycentric_map,
     plot_duct_normal_anisotropy_section,
     plot_tbnn_history,
+    plot_uq_diagnostics,
 )
 
 
@@ -73,7 +80,32 @@ def build_tbnn_model(cfg: TBNNExperimentConfig) -> BaseTBNN:
             dropout=m.dropout,
             c_mu_anchor=m.c_mu,
         )
+    if m.name == "heteroscedastic_tbnn":
+        return model_cls(
+            n_invariants=m.n_invariants,
+            n_basis=m.n_basis,
+            hidden_dim=m.hidden_dim,
+            num_blocks=m.num_blocks,
+            activation=m.activation,
+            dropout=m.dropout,
+            c_mu_anchor=m.c_mu,
+        )
+    if m.name == "ensemble_tbnn":
+        return model_cls(
+            n_invariants=m.n_invariants,
+            n_basis=m.n_basis,
+            hidden_dim=m.hidden_dim,
+            num_blocks=m.num_blocks,
+            activation=m.activation,
+            dropout=m.dropout,
+            c_mu_anchor=m.c_mu,
+            ensemble_size=m.ensemble_size,
+        )
     return model_cls(n_invariants=m.n_invariants, n_basis=m.n_basis)
+
+
+def _is_uq_model(model: BaseTBNN) -> bool:
+    return isinstance(model, (HeteroscedasticTBNN, DeepEnsembleTBNN))
 
 
 def _load_split_cases(
@@ -114,27 +146,44 @@ def _predict_dataset(
     dataset: TensorDataset,
     device: torch.device,
     batch_size: int = 2048,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Run batched inference returning (b_pred, b_ref, k, coeffs) on CPU."""
+    enforce_realizability: bool = False,
+) -> dict[str, torch.Tensor]:
+    """Run batched inference returning b_pred (and UQ stds when supported) on CPU."""
     model.eval()
     loader = DataLoader(dataset, batch_size=batch_size, shuffle=False)
-    preds, refs, ks, coeffs_list = [], [], [], []
+    preds, refs, ks = [], [], []
+    epi_stds, alea_stds, tot_stds = [], [], []
+    uq = _is_uq_model(model)
+
     with torch.no_grad():
         for inv, basis, b_ref, k in loader:
             inv_d = inv.to(device)
             basis_d = basis.to(device)
-            g = model.predict_coefficients(inv_d)
-            b_hat = torch.einsum("...n,...nij->...ij", g, basis_d[..., : model.n_basis, :, :])
-            preds.append(b_hat.cpu())
+            if uq:
+                assert isinstance(model, (HeteroscedasticTBNN, DeepEnsembleTBNN))
+                out = model.predict_with_uncertainty(
+                    inv_d, basis_d, enforce_realizability=enforce_realizability
+                )
+                preds.append(out.mean.cpu())
+                epi_stds.append(out.epistemic_std.cpu())
+                alea_stds.append(out.aleatoric_std.cpu())
+                tot_stds.append(out.total_std.cpu())
+            else:
+                b_hat = model(inv_d, basis_d, enforce_realizability=enforce_realizability)
+                preds.append(b_hat.cpu())
             refs.append(b_ref.cpu())
             ks.append(k.cpu())
-            coeffs_list.append(g.cpu())
-    return (
-        torch.cat(preds, dim=0),
-        torch.cat(refs, dim=0),
-        torch.cat(ks, dim=0),
-        torch.cat(coeffs_list, dim=0),
-    )
+
+    result: dict[str, torch.Tensor] = {
+        "b_pred": torch.cat(preds, dim=0),
+        "b_ref": torch.cat(refs, dim=0),
+        "k": torch.cat(ks, dim=0),
+    }
+    if uq:
+        result["epistemic_std"] = torch.cat(epi_stds, dim=0)
+        result["aleatoric_std"] = torch.cat(alea_stds, dim=0)
+        result["total_std"] = torch.cat(tot_stds, dim=0)
+    return result
 
 
 def _compute_batch_loss(
@@ -143,21 +192,35 @@ def _compute_batch_loss(
     basis: torch.Tensor,
     b_ref: torch.Tensor,
     cfg: TBNNExperimentConfig,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+) -> torch.Tensor:
+    if isinstance(model, DeepEnsembleTBNN):
+        loss, preds_list, coeffs_list = model.ensemble_beta_nll_loss(
+            inv, basis, b_ref, beta=cfg.training.beta_nll
+        )
+        if cfg.training.lambda_realizability > 0.0:
+            real_pen = torch.stack([realizability_penalty_loss(p) for p in preds_list]).mean()
+            loss = loss + cfg.training.lambda_realizability * real_pen
+        if cfg.training.lambda_coeff_l2 > 0.0:
+            c_pen = torch.stack([torch.mean(c**2) for c in coeffs_list]).mean()
+            loss = loss + cfg.training.lambda_coeff_l2 * c_pen
+        return loss
+
+    if isinstance(model, HeteroscedasticTBNN):
+        loss, b_pred, coeffs = model.beta_nll_loss(inv, basis, b_ref, beta=cfg.training.beta_nll)
+        if cfg.training.lambda_realizability > 0.0:
+            loss = loss + cfg.training.lambda_realizability * realizability_penalty_loss(b_pred)
+        if cfg.training.lambda_coeff_l2 > 0.0:
+            loss = loss + cfg.training.lambda_coeff_l2 * torch.mean(coeffs**2)
+        return loss
+
     coeffs = model.predict_coefficients(inv)
     b_pred = torch.einsum("...n,...nij->...ij", coeffs, basis[..., : model.n_basis, :, :])
-    mse = torch.mean((b_pred - b_ref) ** 2)
-
-    loss = mse
-    real_pen = torch.zeros((), device=inv.device, dtype=inv.dtype)
+    loss = torch.mean((b_pred - b_ref) ** 2)
     if cfg.training.lambda_realizability > 0.0:
-        real_pen = realizability_penalty_loss(b_pred)
-        loss = loss + cfg.training.lambda_realizability * real_pen
-
+        loss = loss + cfg.training.lambda_realizability * realizability_penalty_loss(b_pred)
     if cfg.training.lambda_coeff_l2 > 0.0:
         loss = loss + cfg.training.lambda_coeff_l2 * torch.mean(coeffs**2)
-
-    return loss, mse, real_pen
+    return loss
 
 
 def _save_tbnn_checkpoint(
@@ -189,7 +252,7 @@ def evaluate_tbnn_cases(
     dtype: torch.dtype,
     history: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Evaluate TBNN vs Boussinesq on test cases, save metrics, arrays, and figures."""
+    """Evaluate TBNN vs Boussinesq (a priori + UQ calibration + a posteriori duct RANS)."""
     fig_dir = run_dir / "figures"
     fig_dir.mkdir(parents=True, exist_ok=True)
 
@@ -199,28 +262,40 @@ def evaluate_tbnn_cases(
         n_basis=cfg.model.n_basis,
     ).to(device=device, dtype=dtype)
 
+    uq_enabled = _is_uq_model(model)
     case_reports: dict[str, Any] = {}
     all_pred_raw, all_pred_eval, all_ref, all_bous = [], [], [], []
+    all_tot_std, all_epi_std, all_alea_std = [], [], []
 
     for case in test_cases:
         ds, _ = prepare_tbnn_features(
             [case],
             scaling=cfg.features.scaling,
+            invariant_set=cfg.features.invariant_set,
             invariant_norm=cfg.features.invariant_norm,
             max_norm=cfg.features.max_norm,
-            openfoam_grad=False,  # already normalized in load_npz_case if needed
+            openfoam_grad=False,
             standardize=cfg.features.standardize,
             standardize_stats=feature_stats,
             dtype=dtype,
         )
-        b_pred_raw, b_ref, k, _ = _predict_dataset(model, ds, device=device)
-        b_bous, _, _, _ = _predict_dataset(boussinesq, ds, device=device)
+        raw_out = _predict_dataset(model, ds, device=device, enforce_realizability=False)
+        b_pred_raw = raw_out["b_pred"]
+        b_ref = raw_out["b_ref"]
+        k = raw_out["k"]
 
-        b_pred_eval = (
-            project_realizable(b_pred_raw)
-            if cfg.training.enforce_realizability_eval
-            else b_pred_raw
-        )
+        if cfg.training.enforce_realizability_eval:
+            if uq_enabled:
+                eval_out = _predict_dataset(model, ds, device=device, enforce_realizability=True)
+                b_pred_eval = eval_out["b_pred"]
+            else:
+                b_pred_eval = project_realizable(b_pred_raw)
+                eval_out = raw_out
+        else:
+            b_pred_eval = b_pred_raw
+            eval_out = raw_out
+
+        b_bous = _predict_dataset(boussinesq, ds, device=device)["b_pred"]
 
         report = evaluate_anisotropy_predictions(
             b_pred=b_pred_eval,
@@ -233,27 +308,88 @@ def evaluate_tbnn_cases(
         report["reynolds"] = case.reynolds
         report["n_points"] = case.n_points
         report["raw_realizability_violation_rate"] = realizability_violation_rate(b_pred_raw)
-        case_reports[case.name] = report
 
+        if uq_enabled:
+            uq_metrics = evaluate_uq_calibration(
+                b_mean=b_pred_eval,
+                total_std=eval_out["total_std"],
+                epistemic_std=eval_out["epistemic_std"],
+                aleatoric_std=eval_out["aleatoric_std"],
+                b_ref=b_ref,
+            )
+            report["uq_calibration"] = uq_metrics
+            all_tot_std.append(eval_out["total_std"])
+            all_epi_std.append(eval_out["epistemic_std"])
+            all_alea_std.append(eval_out["aleatoric_std"])
+
+            plot_uq_diagnostics(
+                b_ref=b_ref,
+                b_mean=b_pred_eval,
+                total_std=eval_out["total_std"],
+                epistemic_std=eval_out["epistemic_std"],
+                coords=case.coords,
+                grid_shape=case.grid_shape,
+                save_path=fig_dir / f"uq_diagnostics_{case.name}.png",
+                title=f"TBNN-UQ Diagnostics & Calibration — {case.name} ({cfg.model.name})",
+            )
+
+        # Gridded cross-section plots and a posteriori secondary-flow RANS validation
+        if case.grid_shape is not None and case.coords is not None:
+            ny, nz = case.grid_shape
+            if ny * nz == case.n_points:
+                plot_duct_normal_anisotropy_section(
+                    coords=case.coords,
+                    grid_shape=case.grid_shape,
+                    b_ref=b_ref,
+                    b_pred=b_pred_eval,
+                    b_boussinesq=b_bous,
+                    save_path=fig_dir / f"duct_normal_anisotropy_{case.name}.png",
+                    title=(
+                        f"Square Duct Normal Anisotropy (b₂₂ − b₃₃) — "
+                        f"{case.name} ({cfg.model.name})"
+                    ),
+                )
+
+                if cfg.training.run_aposteriori_solver:
+                    yy = case.coords[:, 0].reshape(ny, nz)
+                    zz = case.coords[:, 1].reshape(ny, nz)
+                    dy = float(abs(yy[1, 0] - yy[0, 0]))
+                    dz = float(abs(zz[0, 1] - zz[0, 0]))
+                    nu_val = (
+                        case.nu
+                        if case.nu is not None and case.nu > 0
+                        else (2.0 / max(case.reynolds, 100.0))
+                    )
+                    ap_metrics, ap_solutions = evaluate_aposteriori_duct_flow(
+                        b_pred_grid=b_pred_eval.numpy().reshape(ny, nz, 3, 3),
+                        b_ref_grid=b_ref.numpy().reshape(ny, nz, 3, 3),
+                        b_boussinesq_grid=b_bous.numpy().reshape(ny, nz, 3, 3),
+                        k_grid=case.k.reshape(ny, nz),
+                        eps_grid=case.epsilon.reshape(ny, nz),
+                        dy=dy,
+                        dz=dz,
+                        nu=nu_val,
+                        c_mu=cfg.model.c_mu,
+                        max_iter=cfg.training.aposteriori_max_iter,
+                        device=device,
+                    )
+                    report["aposteriori_secondary_flow"] = ap_metrics
+                    plot_aposteriori_secondary_flow(
+                        coords=case.coords,
+                        grid_shape=case.grid_shape,
+                        solutions=ap_solutions,
+                        save_path=fig_dir / f"aposteriori_secondary_flow_{case.name}.png",
+                        title=(
+                            f"A Posteriori Square-Duct Secondary Flow — "
+                            f"{case.name} ({cfg.model.name})"
+                        ),
+                    )
+
+        case_reports[case.name] = report
         all_pred_raw.append(b_pred_raw)
         all_pred_eval.append(b_pred_eval)
         all_ref.append(b_ref)
         all_bous.append(b_bous)
-
-        # Generate spatial cross-section plot for the first gridded test case
-        if case.grid_shape is not None and case.coords is not None:
-            plot_duct_normal_anisotropy_section(
-                coords=case.coords,
-                grid_shape=case.grid_shape,
-                b_ref=b_ref,
-                b_pred=b_pred_eval,
-                b_boussinesq=b_bous,
-                save_path=fig_dir / f"duct_normal_anisotropy_{case.name}.png",
-                title=(
-                    f"Square Duct Normal Anisotropy (b₂₂ − b₃₃) — "
-                    f"{case.name} ({cfg.model.name})"
-                ),
-            )
 
     cat_pred = torch.cat(all_pred_eval, dim=0)
     cat_ref = torch.cat(all_ref, dim=0)
@@ -267,19 +403,41 @@ def evaluate_tbnn_cases(
     )
     overall["raw_realizability_violation_rate"] = realizability_violation_rate(cat_pred_raw)
 
+    save_arrays: dict[str, np.ndarray] = {
+        "b_ref": cat_ref.numpy(),
+        "b_pred": cat_pred.numpy(),
+        "b_pred_raw": cat_pred_raw.numpy(),
+        "b_boussinesq": cat_bous.numpy(),
+    }
+
+    if uq_enabled:
+        cat_tot = torch.cat(all_tot_std, dim=0)
+        cat_epi = torch.cat(all_epi_std, dim=0)
+        cat_alea = torch.cat(all_alea_std, dim=0)
+        overall["uq_calibration"] = evaluate_uq_calibration(
+            b_mean=cat_pred,
+            total_std=cat_tot,
+            epistemic_std=cat_epi,
+            aleatoric_std=cat_alea,
+            b_ref=cat_ref,
+        )
+        save_arrays["total_std"] = cat_tot.numpy()
+        save_arrays["epistemic_std"] = cat_epi.numpy()
+        save_arrays["aleatoric_std"] = cat_alea.numpy()
+
     plot_barycentric_map(
         b_ref=cat_ref,
         b_pred=cat_pred,
         b_boussinesq=cat_bous,
         save_path=fig_dir / "barycentric_map.png",
-        title=f"Barycentric Anisotropy Map ({cfg.model.name})",
+        title=f"Barycentric Anisotropy Map ({cfg.model.name}, {cfg.features.invariant_set})",
     )
     plot_anisotropy_parity(
         b_ref=cat_ref,
         b_pred=cat_pred,
         b_boussinesq=cat_bous,
         save_path=fig_dir / "anisotropy_parity.png",
-        title=f"Reynolds Stress Anisotropy Parity ({cfg.model.name})",
+        title=f"Reynolds Stress Anisotropy Parity ({cfg.model.name}, {cfg.features.invariant_set})",
     )
 
     if history is None:
@@ -289,17 +447,12 @@ def evaluate_tbnn_cases(
     if history:
         plot_tbnn_history(history, fig_dir / "training_history.png")
 
-    np.savez_compressed(
-        run_dir / "predictions.npz",
-        b_ref=cat_ref.numpy(),
-        b_pred=cat_pred.numpy(),
-        b_pred_raw=cat_pred_raw.numpy(),
-        b_boussinesq=cat_bous.numpy(),
-    )
+    np.savez_compressed(run_dir / "predictions.npz", **save_arrays)
 
     metrics: dict[str, Any] = {
         "experiment_name": cfg.experiment_name,
         "model": cfg.model.name,
+        "invariant_set": cfg.features.invariant_set,
         "scaling": cfg.features.scaling,
         "invariant_norm": cfg.features.invariant_norm,
         "overall_test": overall,
@@ -332,11 +485,13 @@ def train_tbnn(
     metadata = collect_environment_metadata(cfg.seed, device)
     metadata["method"] = "tbnn"
     metadata["model_name"] = cfg.model.name
+    metadata["invariant_set"] = cfg.features.invariant_set
 
     train_cases, val_cases, test_cases = _load_split_cases(cfg)
     train_ds, feature_stats = prepare_tbnn_features(
         train_cases,
         scaling=cfg.features.scaling,
+        invariant_set=cfg.features.invariant_set,
         invariant_norm=cfg.features.invariant_norm,
         max_norm=cfg.features.max_norm,
         standardize=cfg.features.standardize,
@@ -346,6 +501,7 @@ def train_tbnn(
     val_ds, _ = prepare_tbnn_features(
         val_cases,
         scaling=cfg.features.scaling,
+        invariant_set=cfg.features.invariant_set,
         invariant_norm=cfg.features.invariant_norm,
         max_norm=cfg.features.max_norm,
         standardize=cfg.features.standardize,
@@ -364,6 +520,7 @@ def train_tbnn(
     print(f"[cfd-torch-labs:tbnn] Experiment: {cfg.experiment_name}", flush=True)
     print(
         f"[cfd-torch-labs:tbnn] Model: {cfg.model.name} ({n_params:,} params) | "
+        f"Invariants: {cfg.features.invariant_set} ({cfg.model.n_invariants}) | "
         f"Device: {device} | Scaling: {cfg.features.scaling}",
         flush=True,
     )
@@ -408,7 +565,7 @@ def train_tbnn(
                 b_ref_d = b_ref.to(device)
 
                 optimizer.zero_grad(set_to_none=True)
-                loss, _, _ = _compute_batch_loss(model, inv_d, basis_d, b_ref_d, cfg)
+                loss = _compute_batch_loss(model, inv_d, basis_d, b_ref_d, cfg)
                 loss.backward()
                 if cfg.training.grad_clip is not None:
                     torch.nn.utils.clip_grad_norm_(trainable_params, cfg.training.grad_clip)
@@ -420,24 +577,24 @@ def train_tbnn(
             scheduler.step()
             train_loss = running_loss / max(n_batches, 1)
 
-            # Validation evaluation
-            b_val_pred, b_val_ref, _, _ = _predict_dataset(model, val_ds, device=device)
-            val_mse = float(torch.mean((b_val_pred - b_val_ref) ** 2).item())
-            val_real_viol = realizability_violation_rate(b_val_pred)
+            val_out = _predict_dataset(model, val_ds, device=device, enforce_realizability=False)
+            val_mse = float(torch.mean((val_out["b_pred"] - val_out["b_ref"]) ** 2).item())
+            val_real_viol = realizability_violation_rate(val_out["b_pred"])
 
             if val_mse < best_val_loss:
                 best_val_loss = val_mse
                 best_state = copy.deepcopy(model.state_dict())
 
             lr_now = optimizer.param_groups[0]["lr"]
-            row = {
-                "epoch": epoch,
-                "train_loss": train_loss,
-                "val_loss": val_mse,
-                "val_realizability_violation": val_real_viol,
-                "lr": lr_now,
-            }
-            history.append(row)
+            history.append(
+                {
+                    "epoch": epoch,
+                    "train_loss": train_loss,
+                    "val_loss": val_mse,
+                    "val_realizability_violation": val_real_viol,
+                    "lr": lr_now,
+                }
+            )
 
             if epoch == 1 or epoch % cfg.training.log_every == 0 or epoch == cfg.training.epochs:
                 print(
@@ -477,16 +634,31 @@ def train_tbnn(
         )
         ov = metrics["overall_test"]
         bous = ov["boussinesq_baseline"]
-        print(
+        msg = (
             f"[TBNN Test] Frob RMSE: {ov['rmse_frobenius']:.5f} "
             f"(Boussinesq: {bous['rmse_frobenius']:.5f}, "
             f"reduction: {bous['tbnn_frob_rmse_reduction_pct']:.1f}%) | "
-            f"b22-b33 R²: {ov['normal_diff_b22_minus_b33']['r2']:.4f} | "
-            f"Unrealizable (raw/eval): "
-            f"{ov['raw_realizability_violation_rate']:.2%}/"
-            f"{ov['realizability_violation_rate']:.2%}",
-            flush=True,
+            f"b22-b33 R²: {ov['normal_diff_b22_minus_b33']['r2']:.4f}"
         )
+        if "uq_calibration" in ov:
+            uq = ov["uq_calibration"]
+            msg += (
+                f" | UQ 95%-cov: {uq['coverage_95pct']:.1%}, "
+                f"std_tot: {uq['mean_total_std']:.4f}"
+            )
+        print(msg, flush=True)
+        for cname, crep in metrics["cases"].items():
+            if "aposteriori_secondary_flow" in crep:
+                ap = crep["aposteriori_secondary_flow"]
+                print(
+                    f"[A Posteriori {cname}] Secondary speed rel-L2: "
+                    f"TBNN={ap['tbnn_speed_rel_l2']:.2%} vs "
+                    f"Boussinesq={ap['boussinesq_speed_rel_l2']:.2%} | "
+                    f"Peak |V_sec|: ref={ap['peak_secondary_speed_ref']:.4f}, "
+                    f"TBNN={ap['peak_secondary_speed_tbnn']:.4f}, "
+                    f"Bous={ap['peak_secondary_speed_boussinesq']:.4f}",
+                    flush=True,
+                )
         print(f"[cfd-torch-labs:tbnn] Artifacts saved under: {out_dir}", flush=True)
 
     return out_dir, metrics

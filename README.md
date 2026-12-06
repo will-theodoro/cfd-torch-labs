@@ -3,7 +3,7 @@
 An extensible scientific research laboratory for **Computational Fluid Dynamics (CFD)** and **Scientific Machine Learning (SciML)** in **PyTorch**, structured around two complementary research tracks and a plugin registry designed to incorporate new methods cleanly:
 
 1. **Track 1 — Laminar Navier-Stokes & PINNs (Foundations & V&V):** 2D steady incompressible Lid-Driven Cavity solved with Physics-Informed Neural Networks (`primitive` and exact divergence-free `streamfunction` formulations), analytically verified via **Kovasznay (1948)** and quantitatively validated against **Ghia, Ghia & Shin (1982)**.
-2. **Track 2 — RANS Turbulence Modeling & TBNN Evolution (Ling et al., 2016 → Modern Extensions):** 3D Reynolds-stress anisotropy ($b_{ij}$) closure built on the **Pope (1975)** integrity basis (5 scalar invariants, 10 $SO(3)$-equivariant basis tensors), **Lumley/Banerjee realizability & barycentric map**, and an evolutionary hierarchy of models (`BoussinesqBaseline`, `LingTBNN`, `ResidualTBNN` with Wu et al. 2018 scaling & differentiable realizability loss).
+2. **Track 2 — RANS Turbulence Modeling & TBNN Evolution (Ling et al., 2016 → Modern Extensions):** 3D Reynolds-stress anisotropy ($b_{ij}$) closure built on the **Pope (1975)** 5-invariant / 10-tensor integrity basis, the **Wu, Xiao & Paterson (2018)** 47-invariant integrity basis ($\{S, R, A_p, A_k\}$), **Lumley/Banerjee realizability & barycentric map**, **Uncertainty Quantification (Heteroscedastic & Deep Ensemble TBNN)**, **McConkey et al. (2021) Kaggle dataset ingestion**, and a PyTorch-native ***a posteriori* 2D square-duct secondary-flow RANS solver** reproducing Prandtl's 8 corner vortices.
 
 ---
 
@@ -20,7 +20,9 @@ cfd-torch-labs/
 │   └── tbnn/
 │       ├── ling2016_duct_synthetic.yaml      # Track 2: Classic Ling et al. (2016) 8x30 TBNN
 │       ├── residual_tbnn_realizable.yaml     # Track 2: Post-2016 ResidualTBNN + Wu (2018) + realizability
-│       └── ling2016_square_duct_npz.yaml     # Track 2: Template for real McConkey/Kaggle/OpenFOAM .npz data
+│       ├── wu2018_47inv_ensemble_uq.yaml     # Track 2: Wu (2018) 47 inv + Deep Ensemble UQ + a posteriori
+│       ├── ling2016_square_duct_npz.yaml     # Track 2: Template for real McConkey/Kaggle (Pope 5 inv)
+│       └── mcconkey_wu2018_uq_npz.yaml       # Track 2: Template for real McConkey/Kaggle (Wu 47 inv + UQ)
 ├── src/
 │   ├── core/
 │   │   └── registry.py                       # MODEL_REGISTRY & METHOD_REGISTRY for plugging in new methods
@@ -29,28 +31,34 @@ cfd-torch-labs/
 │   │   └── turbulence/
 │   │       ├── kinematics.py                 # gradU (d_j U_i) -> (S, R), OpenFOAM transpose, Ling/Wu scaling
 │   │       ├── pope_basis.py                 # Pope (1975) 5 invariants & 10 equivariant basis tensors
+│   │       ├── wu2018_invariants.py          # Wu, Xiao & Paterson (2018) 47 invariants {S, R, A_p, A_k}
 │   │       └── realizability.py              # Eigenvalues, Lumley/Banerjee barycentric map, projection & loss
 │   ├── models/
 │   │   ├── pinn.py                           # CFDNet (MLP / Modified MLP / Fourier / Xavier init)
-│   │   └── tbnn.py                           # BoussinesqBaseline, LingTBNN (2016), ResidualTBNN (post-2016)
+│   │   ├── tbnn.py                           # BoussinesqBaseline, LingTBNN (2016), ResidualTBNN (post-2016)
+│   │   └── tbnn_uq.py                        # HeteroscedasticTBNN & DeepEnsembleTBNN (epistemic + aleatoric UQ)
+│   ├── solvers/
+│   │   └── duct_secondary_rans.py            # PyTorch a posteriori 2D square-duct secondary-flow RANS solver
 │   ├── data/
 │   │   ├── dataset.py                        # PINN Sobol, LHS, uniform collocation & independent BC sampling
 │   │   └── turbulence_dataset.py             # Square-duct synthetic generator & McConkey/OpenFOAM .npz loader
 │   ├── benchmarks/
 │   │   ├── ghia1982.py                       # Ghia, Ghia & Shin (1982) tables (Re=100, 400, 1000) & vortex core
-│   │   └── duct_anisotropy.py                # A priori b_ij metrics, realizability & vorticity source term
+│   │   └── duct_anisotropy.py                # A priori b_ij metrics, UQ calibration & vorticity source term
 │   ├── utils/
 │   │   ├── reproducibility.py                # Seeding, device/dtype resolution, provenance metadata
 │   │   ├── visualization.py                  # 2x2 CFD dashboard, Ghia comparison, ParaView VTK export
-│   │   └── tbnn_visualization.py             # Barycentric triangle, 6-component parity, duct cross-sections
+│   │   └── tbnn_visualization.py             # Barycentric triangle, parity, UQ calibration & a posteriori vortices
 │   ├── config.py / tbnn_config.py            # Validated YAML configuration schemas
 │   ├── evaluation.py / tbnn_pipeline.py      # Reproducible training & evaluation engines
 ├── run.py                                    # Unified CLI dispatcher (`--method pinn|tbnn`, `--list-methods`)
 ├── train.py / eval.py                        # Track 1 (PINN) CLIs
 ├── train_tbnn.py / eval_tbnn.py              # Track 2 (TBNN) CLIs
-├── tests/                                    # 46 verification & unit tests (Kovasznay MMS, SO(3), Lumley, smoke)
+├── tests/                                    # 53 verification & unit tests (Kovasznay, SO(3) 47-inv, UQ, DST Poisson)
 ├── docs/                                     # Conceptual fluid mechanics, mathematics & TBNN mindmaps (PT-BR)
-└── scripts/benchmark_gpu.py                  # CUDA vs CPU micro-benchmark
+└── scripts/
+    ├── prepare_mcconkey_duct.py              # McConkey et al. (2021) Kaggle .npy/.csv -> .npz ingestion CLI
+    └── benchmark_gpu.py                      # CUDA vs CPU micro-benchmark
 ```
 
 ### Adding a New Method or Model
@@ -73,11 +81,12 @@ cfd-torch-labs/
 
 ### Track 2 — Square Duct TBNN Evolution (Leave-$Re$-Out: Train $Re \in \{1800, 2500, 3500\}$ → Test $Re = 2000$)
 
-| Model | Scaling & Regularization | Test Frob. RMSE | Reduction vs. Boussinesq | $b_{22}-b_{33}$ $R^2$ | Raw Unrealizable |
+| Model | Invariants & Regularization | Test Frob. RMSE | Reduction vs. Boussinesq | $b_{22}-b_{33}$ $R^2$ | *A Posteriori* $|V_{\text{sec}}|$ Rel. $L_2$ |
 | :--- | :--- | :---: | :---: | :---: | :---: |
-| `BoussinesqBaseline` | Linear ($C_\mu = 0.09$) | `0.4269` / `0.0928` | — | `~0.0` | `0.00%` |
-| **`LingTBNN` (2016)** | `ling2016` ($k/\varepsilon$), 8×30 Tanh | `0.02386` | **94.4%** | `0.9726` | `0.00%` *(99.5% at ep. 1)* |
-| **`ResidualTBNN` (Post-2016)** | `wu2018`, Boussinesq anchor + $\mathcal{L}_{\text{real}}$ | **`0.00344`** | **96.3%** | **`0.9992`** | **`0.00%` (all epochs)** |
+| `BoussinesqBaseline` | Linear ($C_\mu = 0.09$) | `0.1043` | — | `~0.0` | `96.11%` *(fails vortices)* |
+| **`LingTBNN` (2016)** | Pope 5 inv (`ling2016`), 8×30 Tanh | `0.02386` | **94.4%** | `0.9726` | — |
+| **`ResidualTBNN` (Post-2016)** | Pope 5 inv (`wu2018`) + $\mathcal{L}_{\text{real}}$ | `0.00344` | **96.3%** | `0.9992` | — |
+| **`DeepEnsembleTBNN` (Wu 47 + UQ)** | **Wu 47 inv** + M=5 $\beta$-NLL + $\mathcal{L}_{\text{real}}$ | **`0.00342`** | **96.7%** | **`0.9994`** | **`2.01%`** *(8 vortices recovered)* |
 
 ---
 
@@ -108,6 +117,16 @@ uv run python run.py --method tbnn --config configs/tbnn/ling2016_duct_synthetic
 
 # Track 2: Post-2016 ResidualTBNN (Wu 2018 scaling + differentiable realizability loss)
 uv run python run.py --method tbnn --config configs/tbnn/residual_tbnn_realizable.yaml
+
+# Track 2: Wu (2018) 47 invariants + Deep Ensemble UQ + a posteriori square-duct RANS solver
+uv run python run.py --method tbnn --config configs/tbnn/wu2018_47inv_ensemble_uq.yaml
+```
+
+### Real McConkey et al. (2021) Kaggle Square-Duct Dataset
+Download and extract the [McConkey et al. (2021) Kaggle dataset](https://www.kaggle.com/datasets/ryleymcconkey/ml-turbulence-dataset) into `data/raw/mcconkey`, then convert and train:
+```bash
+uv run python scripts/prepare_mcconkey_duct.py --raw-dir data/raw/mcconkey --output-dir data/processed/square_duct --rans-model komegasst
+uv run python run.py --method tbnn --config configs/tbnn/mcconkey_wu2018_uq_npz.yaml
 ```
 
 ### Standalone Checkpoint Evaluation
@@ -130,7 +149,8 @@ uv run pytest -v
 - [x] Track 1: Verified 2D NS PINN (`primitive` & `streamfunction`), Adam + L-BFGS, Ghia (1982) V&V, ParaView `.vtk`
 - [x] Track 2: Pope (1975) 5 invariants & 10 $SO(3)$-equivariant basis tensors, Lumley/Banerjee realizability & barycentric map
 - [x] Track 2: `BoussinesqBaseline`, `LingTBNN` (2016), and `ResidualTBNN` (Boussinesq-anchored + Wu 2018 scaling + $\mathcal{L}_{\text{real}}$)
-- [ ] Real DNS/RANS data preprocessing script for McConkey et al. (2021) Kaggle dataset (`data/processed/square_duct/*.npz`)
-- [ ] Extended invariant basis (Wu, Xiao & Paterson 2018 with $\nabla p, \nabla k$) & uncertainty quantification (Deep Ensembles / Bayesian TBNN)
-- [ ] *A posteriori* 2D square-duct secondary-flow RANS solver in PyTorch & OpenFOAM (`tbnnFoam`) weight export
+- [x] Real DNS/RANS data preprocessing CLI for McConkey et al. (2021) Kaggle dataset (`scripts/prepare_mcconkey_duct.py`)
+- [x] Extended 47-invariant integrity basis (Wu, Xiao & Paterson 2018 with $\nabla p, \nabla k$) & UQ (`HeteroscedasticTBNN` + `DeepEnsembleTBNN`)
+- [x] *A posteriori* 2D square-duct secondary-flow RANS solver in PyTorch (`src/solvers/duct_secondary_rans.py`)
+- [ ] OpenFOAM (`tbnnFoam`) C++/TorchScript weight export & coupled 3D case validation
 - [ ] Track 3: Neural Operators (FNO / DeepONet) & transient turbulent flows
