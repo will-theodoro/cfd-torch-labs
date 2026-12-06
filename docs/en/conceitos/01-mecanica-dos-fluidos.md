@@ -437,7 +437,7 @@ The sum runs over cell faces $f$ (area $A_f$, normal $\mathbf{n}$). Conservation
 ### 10.3 A priori and a posteriori evaluation
 
 * **A priori:** compares predicted $b_{ij}$ against DNS on the same input fields (without solving any PDE). Fast and simple, but does not tell whether the model improves velocity predictions.
-* **A posteriori:** injects $b_{ij}$ into RANS (the momentum equation includes $-\partial_j[2k(b_{ij} + \frac{1}{3}\delta_{ij})]$), solves again, and compares velocity, wall shear stress, etc. This is the test that matters in engineering, and it is much harder because small errors in $b_{ij}$ can amplify (ill-conditioning) [G]. **The project does not yet have an a posteriori evaluation.**
+* **A posteriori:** injects $b_{ij}$ into RANS (the momentum equation includes $-\partial_j[2k(b_{ij} + \frac{1}{3}\delta_{ij})]$), solves again, and compares velocity, wall shear stress, etc. This is the test that matters in engineering, and it is much harder because small errors in $b_{ij}$ can amplify (ill-conditioning) [G]. In `cfd-torch-labs`, 2D cross-sectional *a posteriori* secondary-flow RANS validation is implemented in `src/solvers/duct_secondary_rans.py` (see the *TBNN Evolution* guide), while full 3D coupled OpenFOAM validation is planned in the dedicated `cfd-openfoam-tbnn` repository.
 
 ## How each quantity is determined in this project
 
@@ -497,4 +497,4 @@ The sum runs over cell faces $f$ (area $A_f$, normal $\mathbf{n}$). Conservation
 * The $k$-$\omega$ SST model is cited, not derived.
 * The correspondence between the Kaggle $Re$ and that of Ling et al. (2016) remains **unverified**.
 * Wall quantities ($\tau_w, u_\tau, y^+$) **were not computed** for the project data.
-* There is not yet an equivalent document for the TBNN itself (invariants, tensor basis, architecture, training); it will follow next.
+* The companion guide dedicated to the TBNN itself (Pope basis, Wu 2018 47 invariants, differentiable realizability, Deep Ensemble UQ, and *a posteriori* validation) is available in `02-tbnn-evolucao.html`.
