@@ -74,7 +74,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--device",
         type=str,
         default="auto",
-        choices=("auto", "cuda", "cpu"),
+        choices=("auto", "cuda", "mps", "cpu"),
     )
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--run-dir", type=str, default=None)
