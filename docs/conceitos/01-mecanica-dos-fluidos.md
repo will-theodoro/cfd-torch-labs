@@ -437,7 +437,7 @@ A soma é sobre as faces $f$ da célula (área $A_f$, normal $\mathbf{n}$). A co
 ### 10.3 Avaliação a priori e a posteriori
 
 * **A priori:** compara-se $b_{ij}$ previsto contra o da DNS nos mesmos campos de entrada (sem resolver nenhuma equação). É simples e rápido, mas não diz se o modelo melhora a velocidade.
-* **A posteriori:** insere-se $b_{ij}$ na RANS (a equação de quantidade de movimento fica com $-\partial_j[2k(b_{ij} + \frac{1}{3}\delta_{ij})]$), resolve-se de novo e compara-se a velocidade, a tensão na parede etc. É o teste que importa para a engenharia, e é muito mais difícil, porque pequenos erros em $b_{ij}$ podem se amplificar (mau condicionamento) [G]. **O projeto ainda não tem avaliação a posteriori.**
+* **A posteriori:** insere-se $b_{ij}$ na RANS (a equação de quantidade de movimento fica com $-\partial_j[2k(b_{ij} + \frac{1}{3}\delta_{ij})]$), resolve-se de novo e compara-se a velocidade, a tensão na parede etc. É o teste que importa para a engenharia, e é muito mais difícil, porque pequenos erros em $b_{ij}$ podem se amplificar (mau condicionamento) [G]. No `cfd-torch-labs`, a avaliação *a posteriori* da seção transversal 2D do duto quadrado já está implementada em `src/solvers/duct_secondary_rans.py` (ver guia *Evolução da TBNN*), ficando o acoplamento 3D completo em OpenFOAM para o repositório dedicado `cfd-openfoam-tbnn`.
 
 ## Como cada grandeza é determinada neste projeto
 
@@ -497,4 +497,4 @@ A soma é sobre as faces $f$ da célula (área $A_f$, normal $\mathbf{n}$). A co
 * O modelo $k$-$\omega$ SST é citado, não deduzido.
 * A correspondência entre o $Re$ da Kaggle e o de Ling et al. (2016) segue **não verificada**.
 * As grandezas de parede ($\tau_w, u_\tau, y^+$) **não foram calculadas** para os dados do projeto.
-* Não há ainda um documento equivalente para o TBNN (invariantes, base, arquitetura, treino); ele virá em seguida.
+* O guia complementar dedicado ao TBNN (base de Pope, 47 invariantes de Wu 2018, realizabilidade diferenciável, Deep Ensembles UQ e validação *a posteriori*) está disponível em `02-tbnn-evolucao.html`.
