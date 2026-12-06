@@ -46,7 +46,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--device",
         type=str,
         default="auto",
-        choices=("auto", "cuda", "cpu"),
+        choices=("auto", "cuda", "mps", "cpu"),
         help="Compute device selection.",
     )
     return parser.parse_args(argv)

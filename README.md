@@ -39,6 +39,8 @@ cfd-torch-labs/
 │   │   └── tbnn_uq.py                        # HeteroscedasticTBNN & DeepEnsembleTBNN (epistemic + aleatoric UQ)
 │   ├── solvers/
 │   │   └── duct_secondary_rans.py            # PyTorch a posteriori 2D square-duct secondary-flow RANS solver
+│   ├── io/
+│   │   └── openfoam.py                       # Cross-platform OpenFOAM ASCII field reader/writer
 │   ├── data/
 │   │   ├── dataset.py                        # PINN Sobol, LHS, uniform collocation & independent BC sampling
 │   │   └── turbulence_dataset.py             # Square-duct synthetic generator & McConkey/OpenFOAM .npz loader
@@ -57,8 +59,10 @@ cfd-torch-labs/
 ├── tests/                                    # 53 verification & unit tests (Kovasznay, SO(3) 47-inv, UQ, DST Poisson)
 ├── docs/                                     # Conceptual fluid mechanics, mathematics & TBNN mindmaps (PT-BR)
 └── scripts/
+    ├── download_kaggle_dataset.py            # Cross-platform (Win/Linux/macOS) Kaggle dataset downloader
     ├── prepare_mcconkey_duct.py              # McConkey et al. (2021) Kaggle .npy/.csv -> .npz ingestion CLI
-    └── benchmark_gpu.py                      # CUDA vs CPU micro-benchmark
+    ├── export_tbnn_openfoam.py               # Export TBNN -> TorchScript (OpenFOAM/LibTorch) & JSON (Rust/C++)
+    └── benchmark_gpu.py                      # Cross-platform CPU vs CUDA / Apple MPS micro-benchmark
 ```
 
 ### Adding a New Method or Model
@@ -122,11 +126,23 @@ uv run python run.py --method tbnn --config configs/tbnn/residual_tbnn_realizabl
 uv run python run.py --method tbnn --config configs/tbnn/wu2018_47inv_ensemble_uq.yaml
 ```
 
-### Real McConkey et al. (2021) Kaggle Square-Duct Dataset
-Download and extract the [McConkey et al. (2021) Kaggle dataset](https://www.kaggle.com/datasets/ryleymcconkey/ml-turbulence-dataset) into `data/raw/mcconkey`, then convert and train:
+### Real McConkey et al. (2021) Kaggle Square-Duct Dataset (Windows / Linux / macOS)
+Datasets are never committed to Git. Use the cross-platform Python downloader (requires `KAGGLE_USERNAME`/`KAGGLE_KEY` env vars or `~/.kaggle/kaggle.json`):
 ```bash
-uv run python scripts/prepare_mcconkey_duct.py --raw-dir data/raw/mcconkey --output-dir data/processed/square_duct --rans-model komegasst
+# List curated Kaggle CFD datasets
+uv run python scripts/download_kaggle_dataset.py --list
+
+# Download and preprocess McConkey et al. (2021) square duct cases in one cross-platform command
+uv run python scripts/download_kaggle_dataset.py --dataset mcconkey-turbulence --prepare-duct
+
+# Train Wu (2018) 47-invariant Deep Ensemble TBNN on real McConkey DNS/RANS cases
 uv run python run.py --method tbnn --config configs/tbnn/mcconkey_wu2018_uq_npz.yaml
+```
+
+### OpenFOAM & Native C++ / Rust Model Export
+Export any trained TBNN checkpoint to **TorchScript** (`tbnn_openfoam.pt` for LibTorch/OpenFOAM `tbnnFoam`) and **portable JSON** (`tbnn_weights.json` for zero-dependency Rust/C++ extensions):
+```bash
+uv run python scripts/export_tbnn_openfoam.py --checkpoint outputs/runs/<tbnn_run>/checkpoints/best.pt
 ```
 
 ### Standalone Checkpoint Evaluation

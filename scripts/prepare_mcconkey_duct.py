@@ -17,11 +17,8 @@ Supports both the official NumPy (.npy) directory structure:
 
 and tabular CSV exports (``--format csv``).
 
-Usage example:
-    uv run python scripts/prepare_mcconkey_duct.py ^
-        --raw-dir data/raw/mcconkey ^
-        --output-dir data/processed/square_duct ^
-        --rans-model komegasst
+Usage example (identical on Windows, Linux, and macOS):
+    uv run python scripts/prepare_mcconkey_duct.py --raw-dir data/raw/mcconkey --output-dir data/processed/square_duct --rans-model komegasst
 """
 
 from __future__ import annotations
@@ -30,12 +27,17 @@ import argparse
 import csv
 import math
 import re
+import sys
 from pathlib import Path
 
 import numpy as np
 import torch
 
-from src.physics.turbulence.realizability import (
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from src.physics.turbulence.realizability import (  # noqa: E402
     anisotropy_from_reynolds_stress,
     realizability_violation_rate,
 )
