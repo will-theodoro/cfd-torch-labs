@@ -228,3 +228,136 @@ def plot_tbnn_history(history: list[dict[str, Any]], save_path: str | Path) -> N
     fig.tight_layout()
     fig.savefig(out_path, dpi=200)
     plt.close(fig)
+
+
+def plot_uq_diagnostics(
+    b_ref: torch.Tensor,
+    b_mean: torch.Tensor,
+    total_std: torch.Tensor,
+    epistemic_std: torch.Tensor,
+    save_path: str | Path,
+    coords: np.ndarray | None = None,
+    grid_shape: tuple[int, int] | None = None,
+    title: str = "TBNN Uncertainty Quantification & Calibration",
+) -> None:
+    """Plot spatial error vs predictive std (when gridded) and Gaussian calibration curve."""
+    out_path = Path(save_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    err = np.abs((b_mean - b_ref).detach().cpu().numpy())
+    std_tot = np.maximum(total_std.detach().cpu().numpy(), 1e-8)
+    std_epi = epistemic_std.detach().cpu().numpy()
+
+    # Empirical calibration curve for z-levels corresponding to nominal Gaussian quantiles
+    nominal = np.array([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.6827, 0.8, 0.9, 0.95, 0.99])
+    z_quantiles = np.array([0.1257, 0.2533, 0.3853, 0.5244, 0.6745, 0.8416, 1.0, 1.2816, 1.6449, 1.96, 2.5758])
+    z_vals = err / std_tot
+    empirical = np.array([float(np.mean(z_vals <= zq)) for zq in z_quantiles])
+
+    has_grid = coords is not None and grid_shape is not None and grid_shape[0] * grid_shape[1] == err.shape[0]
+
+    if has_grid:
+        assert coords is not None and grid_shape is not None
+        ny, nz = grid_shape
+        yy = coords[:, 0].reshape(ny, nz)
+        zz = coords[:, 1].reshape(ny, nz)
+        cell_err = np.sqrt(np.sum(err**2, axis=(-2, -1))).reshape(ny, nz)
+        cell_std = np.sqrt(np.sum(std_tot**2, axis=(-2, -1))).reshape(ny, nz)
+        cell_epi = np.sqrt(np.sum(std_epi**2, axis=(-2, -1))).reshape(ny, nz)
+
+        fig, axes = plt.subplots(1, 4, figsize=(16.5, 4.2))
+        for ax, field, sub, cmap in (
+            (axes[0], cell_err, "Frobenius Error ||b̂ − b_ref||_F", "magma"),
+            (axes[1], cell_std, "Total Predictive Std σ_tot", "viridis"),
+            (axes[2], cell_epi, "Epistemic Std σ_epi (Ensemble)", "plasma"),
+        ):
+            cf = ax.contourf(yy, zz, field, levels=40, cmap=cmap)
+            fig.colorbar(cf, ax=ax, fraction=0.046, pad=0.04)
+            ax.set_aspect("equal", adjustable="box")
+            ax.set_title(sub, fontsize=10)
+            ax.set_xlabel("y / h")
+            ax.set_ylabel("z / h")
+
+        ax_cal = axes[3]
+    else:
+        fig, ax_cal = plt.subplots(figsize=(5.5, 5.0))
+
+    ax_cal.plot([0, 1], [0, 1], "k--", lw=1.2, label="Ideal Calibration")
+    ax_cal.plot(nominal, empirical, "o-", color="#1f77b4", lw=2.0, markersize=5, label="TBNN-UQ")
+    ax_cal.set_xlabel("Nominal Gaussian Coverage")
+    ax_cal.set_ylabel("Empirical Coverage")
+    ax_cal.set_title("Reliability / Calibration Curve", fontsize=10)
+    ax_cal.set_xlim(0.0, 1.0)
+    ax_cal.set_ylim(0.0, 1.02)
+    ax_cal.grid(True, alpha=0.3)
+    ax_cal.legend(loc="lower right", fontsize=8.5)
+
+    fig.suptitle(title, fontsize=12.5, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.93))
+    fig.savefig(out_path, dpi=200)
+    plt.close(fig)
+
+
+def plot_aposteriori_secondary_flow(
+    coords: np.ndarray,
+    grid_shape: tuple[int, int],
+    solutions: dict[str, Any],
+    save_path: str | Path,
+    title: str = "A Posteriori Square-Duct Secondary Flow (Prandtl 8 Corner Vortices)",
+) -> None:
+    """Plot 1x3 a posteriori secondary velocity magnitude + streamlines (DNS vs Boussinesq vs TBNN)."""
+    out_path = Path(save_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    ny, nz = grid_shape
+    yy = coords[:, 0].reshape(ny, nz)
+    zz = coords[:, 1].reshape(ny, nz)
+
+    sol_ref = solutions["ref"]
+    sol_bous = solutions["boussinesq"]
+    sol_tbnn = solutions["tbnn"]
+
+    speed_ref = np.hypot(sol_ref.v_mean, sol_ref.w_mean)
+    speed_bous = np.hypot(sol_bous.v_mean, sol_bous.w_mean)
+    speed_tbnn = np.hypot(sol_tbnn.v_mean, sol_tbnn.w_mean)
+    vmax = max(float(speed_ref.max()), float(speed_tbnn.max()), 1e-6)
+    levels = np.linspace(0.0, vmax, 45)
+
+    # Note: matplotlib streamplot expects x along axis 1 (columns) and y along axis 0 (rows).
+    # Here yy varies along axis 0 and zz varies along axis 1, so plot horizontal=y (zz.T) or transpose!
+    y_axis = yy[:, 0]
+    z_axis = zz[0, :]
+    z_grid_t, y_grid_t = np.meshgrid(y_axis, z_axis)  # shape (nz, ny)
+
+    fig, axes = plt.subplots(1, 3, figsize=(15.0, 4.8))
+    entries = [
+        (sol_ref, speed_ref, f"DNS-Driven (max={speed_ref.max():.4f})"),
+        (sol_bous, speed_bous, f"Boussinesq-Driven (max={speed_bous.max():.4f})"),
+        (sol_tbnn, speed_tbnn, f"TBNN-Driven (max={speed_tbnn.max():.4f})"),
+    ]
+
+    for ax, (sol, speed, sub) in zip(axes, entries, strict=True):
+        cf = ax.contourf(z_grid_t, y_grid_t, np.clip(speed.T, 0.0, vmax), levels=levels, cmap="viridis")
+        if speed.max() > 1e-8:
+            ax.streamplot(
+                y_axis,
+                z_axis,
+                sol.v_mean.T,
+                sol.w_mean.T,
+                color="white",
+                linewidth=0.8,
+                density=1.35,
+                arrowsize=0.8,
+            )
+        fig.colorbar(cf, ax=ax, fraction=0.046, pad=0.04, label="√(V² + W²)")
+        ax.set_xlim(float(y_axis.min()), float(y_axis.max()))
+        ax.set_ylim(float(z_axis.min()), float(z_axis.max()))
+        ax.set_aspect("equal", adjustable="box")
+        ax.set_title(sub, fontsize=10.5)
+        ax.set_xlabel("y / h")
+        ax.set_ylabel("z / h")
+
+    fig.suptitle(title, fontsize=12.5, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.93))
+    fig.savefig(out_path, dpi=200)
+    plt.close(fig)
