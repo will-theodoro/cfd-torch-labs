@@ -1,81 +1,62 @@
 # CFD Torch Labs
 
-An extensible scientific research laboratory for **Computational Fluid Dynamics (CFD)** and **Scientific Machine Learning (SciML)** in **PyTorch**, structured around two complementary research tracks and a plugin registry designed to incorporate new methods cleanly:
+[![CI](https://github.com/will-theodoro/cfd-torch-labs/actions/workflows/ci.yml/badge.svg)](https://github.com/will-theodoro/cfd-torch-labs/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
+[![PyTorch 2.4+](https://img.shields.io/badge/PyTorch-2.4%2B-EE4C2C.svg)](pyproject.toml)
+[![Code style: Ruff](https://img.shields.io/badge/code%20style-ruff-261230.svg)](pyproject.toml)
+[![Docs: Interactive KaTeX](https://img.shields.io/badge/Docs-Interactive%20Mindmaps-0ea5e9.svg)](https://will-theodoro.github.io/cfd-torch-labs/)
 
-1. **Track 1 — Laminar Navier-Stokes & PINNs (Foundations & V&V):** 2D steady incompressible Lid-Driven Cavity solved with Physics-Informed Neural Networks (`primitive` and exact divergence-free `streamfunction` formulations), analytically verified via **Kovasznay (1948)** and quantitatively validated against **Ghia, Ghia & Shin (1982)**.
-2. **Track 2 — RANS Turbulence Modeling & TBNN Evolution (Ling et al., 2016 → Modern Extensions):** 3D Reynolds-stress anisotropy ($b_{ij}$) closure built on the **Pope (1975)** 5-invariant / 10-tensor integrity basis, the **Wu, Xiao & Paterson (2018)** 47-invariant integrity basis ($\{S, R, A_p, A_k\}$), **Lumley/Banerjee realizability & barycentric map**, **Uncertainty Quantification (Heteroscedastic & Deep Ensemble TBNN)**, **McConkey et al. (2021) Kaggle dataset ingestion**, and a PyTorch-native ***a posteriori* 2D square-duct secondary-flow RANS solver** reproducing Prandtl's 8 corner vortices.
+**Scientific Machine Learning for Computational Fluid Dynamics in PyTorch (CUDA / Apple MPS / CPU), engineered with exact mathematical Verification & Validation.**
+Bridges verified 2D Navier–Stokes **PINNs** (Ghia 1982: `1.07%` rel. $L_2$) and the evolution of **$SO(3)$-equivariant TBNN** turbulence closures from Ling et al. (2016) to Wu et al. (2018) 47 invariants, Deep Ensemble UQ, OpenFOAM export, and *a posteriori* secondary-flow RANS validation.
+
+<p align="center">
+  <img src="docs/assets/figures/tbnn_aposteriori_secondary_flow.png" alt="A posteriori square-duct secondary flow: DNS vs Boussinesq vs Wu 2018 47-invariant Deep Ensemble TBNN" width="100%">
+  <br>
+  <em><b>A posteriori PyTorch RANS validation (square duct, unseen Re = 2000):</b> Linear Boussinesq misses Prandtl's 8 corner vortices (96.11% rel. L₂ error), while our SO(3)-equivariant Wu (2018) 47-invariant Deep Ensemble TBNN recovers all 8 counter-rotating vortices to <b>2.01% rel. L₂</b>.</em>
+</p>
 
 ---
 
-## Extensible Multi-Method Architecture
+## 2-Command Quickstart
 
-Both tracks share method-agnostic scientific infrastructure (`src/core/registry.py`, `src/utils/reproducibility.py`, provenance logging, automated mathematical verification in `float64`, and CI):
+Works identically on **Windows**, **Linux**, and **macOS** using [uv](https://docs.astral.sh/uv/):
 
-```text
-cfd-torch-labs/
-├── configs/
-│   ├── default.yaml                          # Track 1: Re=100 Cavity PINN (primitive, Modified MLP)
-│   ├── cavity_re100_streamfunction.yaml      # Track 1: Re=100 divergence-free streamfunction PINN
-│   ├── cavity_re400.yaml                     # Track 1: Re=400 Cavity PINN with Fourier features
-│   └── tbnn/
-│       ├── ling2016_duct_synthetic.yaml      # Track 2: Classic Ling et al. (2016) 8x30 TBNN
-│       ├── residual_tbnn_realizable.yaml     # Track 2: Post-2016 ResidualTBNN + Wu (2018) + realizability
-│       ├── wu2018_47inv_ensemble_uq.yaml     # Track 2: Wu (2018) 47 inv + Deep Ensemble UQ + a posteriori
-│       ├── ling2016_square_duct_npz.yaml     # Track 2: Template for real McConkey/Kaggle (Pope 5 inv)
-│       └── mcconkey_wu2018_uq_npz.yaml       # Track 2: Template for real McConkey/Kaggle (Wu 47 inv + UQ)
-├── src/
-│   ├── core/
-│   │   └── registry.py                       # MODEL_REGISTRY & METHOD_REGISTRY for plugging in new methods
-│   ├── physics/
-│   │   ├── navier_stokes.py                  # 2D incompressible NS residuals, vorticity, Kovasznay exact solution
-│   │   └── turbulence/
-│   │       ├── kinematics.py                 # gradU (d_j U_i) -> (S, R), OpenFOAM transpose, Ling/Wu scaling
-│   │       ├── pope_basis.py                 # Pope (1975) 5 invariants & 10 equivariant basis tensors
-│   │       ├── wu2018_invariants.py          # Wu, Xiao & Paterson (2018) 47 invariants {S, R, A_p, A_k}
-│   │       └── realizability.py              # Eigenvalues, Lumley/Banerjee barycentric map, projection & loss
-│   ├── models/
-│   │   ├── pinn.py                           # CFDNet (MLP / Modified MLP / Fourier / Xavier init)
-│   │   ├── tbnn.py                           # BoussinesqBaseline, LingTBNN (2016), ResidualTBNN (post-2016)
-│   │   └── tbnn_uq.py                        # HeteroscedasticTBNN & DeepEnsembleTBNN (epistemic + aleatoric UQ)
-│   ├── solvers/
-│   │   └── duct_secondary_rans.py            # PyTorch a posteriori 2D square-duct secondary-flow RANS solver
-│   ├── io/
-│   │   └── openfoam.py                       # Cross-platform OpenFOAM ASCII field reader/writer
-│   ├── data/
-│   │   ├── dataset.py                        # PINN Sobol, LHS, uniform collocation & independent BC sampling
-│   │   └── turbulence_dataset.py             # Square-duct synthetic generator & McConkey/OpenFOAM .npz loader
-│   ├── benchmarks/
-│   │   ├── ghia1982.py                       # Ghia, Ghia & Shin (1982) tables (Re=100, 400, 1000) & vortex core
-│   │   └── duct_anisotropy.py                # A priori b_ij metrics, UQ calibration & vorticity source term
-│   ├── utils/
-│   │   ├── reproducibility.py                # Seeding, device/dtype resolution, provenance metadata
-│   │   ├── visualization.py                  # 2x2 CFD dashboard, Ghia comparison, ParaView VTK export
-│   │   └── tbnn_visualization.py             # Barycentric triangle, parity, UQ calibration & a posteriori vortices
-│   ├── config.py / tbnn_config.py            # Validated YAML configuration schemas
-│   ├── evaluation.py / tbnn_pipeline.py      # Reproducible training & evaluation engines
-├── run.py                                    # Unified CLI dispatcher (`--method pinn|tbnn`, `--list-methods`)
-├── train.py / eval.py                        # Track 1 (PINN) CLIs
-├── train_tbnn.py / eval_tbnn.py              # Track 2 (TBNN) CLIs
-├── tests/                                    # 53 verification & unit tests (Kovasznay, SO(3) 47-inv, UQ, DST Poisson)
-├── docs/                                     # Conceptual fluid mechanics, mathematics & TBNN mindmaps (PT-BR)
-└── scripts/
-    ├── download_kaggle_dataset.py            # Cross-platform (Win/Linux/macOS) Kaggle dataset downloader
-    ├── prepare_mcconkey_duct.py              # McConkey et al. (2021) Kaggle .npy/.csv -> .npz ingestion CLI
-    ├── export_tbnn_openfoam.py               # Export TBNN -> TorchScript (OpenFOAM/LibTorch) & JSON (Rust/C++)
-    └── benchmark_gpu.py                      # Cross-platform CPU vs CUDA / Apple MPS micro-benchmark
+```bash
+uv sync --group dev
+uv run python run.py --method tbnn --config configs/tbnn/wu2018_47inv_ensemble_uq.yaml
 ```
 
-### Adding a New Method or Model
-- **New turbulence closure (e.g., Wu 2018 extended invariants, Bayesian TBNN, GNN):** subclass `BaseTBNN` in `src/models/` and decorate with `@MODEL_REGISTRY.register("my_model")`.
-- **New CFD solver / SciML family (e.g., FNO, DeepONet, differentiable RANS):** register a runner function with `@METHOD_REGISTRY.register("my_method")` to expose it automatically via `run.py --method my_method`.
+> **Want to run the Lid-Driven Cavity PINN or mathematical verification suite instead?**
+> ```bash
+> uv run python run.py --method pinn --config configs/default.yaml   # Adam + L-BFGS + Ghia (1982) V&V
+> uv run pytest -v                                                   # 57 float64 MMS, SO(3) & solver tests
+> ```
 
 ---
 
-## Verified Benchmark Results (NVIDIA RTX 3050 Laptop GPU)
+## Interactive Documentation & Mindmaps (EN / PT-BR)
 
-### Track 1 — Lid-Driven Cavity PINN ($Re = 100$, `configs/default.yaml`)
+Explore the offline KaTeX-rendered **interactive mindmaps** and **step-by-step derivations** published on GitHub Pages:
 
-| Metric | PINN (`default.yaml`) | Ghia et al. (1982) | Error |
+👉 **[will-theodoro.github.io/cfd-torch-labs](https://will-theodoro.github.io/cfd-torch-labs/)**
+
+- **Fluid Mechanics & RANS:** Navier–Stokes, Reynolds decomposition, wall units, anisotropy, and Prandtl's 2nd-kind secondary flow ([EN](https://will-theodoro.github.io/cfd-torch-labs/en/mindmaps/01-mecanica-dos-fluidos.html) · [PT-BR](https://will-theodoro.github.io/cfd-torch-labs/mindmaps/01-mecanica-dos-fluidos.html))
+- **TBNN Architecture & Coupling:** Pope (1975) basis, Ling (2016) invariance, Lumley realizability, barycentric map ([EN](https://will-theodoro.github.io/cfd-torch-labs/en/mindmaps/02-tbnn.html) · [PT-BR](https://will-theodoro.github.io/cfd-torch-labs/mindmaps/02-tbnn.html))
+- **Tensor Mathematics:** Index notation, Cayley–Hamilton reduction, $SO(3)$ equivariance ([EN](https://will-theodoro.github.io/cfd-torch-labs/en/mindmaps/03-matematica.html) · [PT-BR](https://will-theodoro.github.io/cfd-torch-labs/mindmaps/03-matematica.html))
+- **Conceptual Guide:** Complete derivations from continuum mechanics to Reynolds-stress anisotropy ([EN](https://will-theodoro.github.io/cfd-torch-labs/en/conceitos/01-mecanica-dos-fluidos.html) · [PT-BR](https://will-theodoro.github.io/cfd-torch-labs/conceitos/01-mecanica-dos-fluidos.html))
+
+---
+
+## Verified Benchmark Results
+
+All results below were measured on an **NVIDIA RTX 3050 Laptop GPU** and are backed by **57 automated `float64` verification & unit tests** (exact Kovasznay MMS $< 10^{-11}$, exact $SO(3)$ invariance across all 47 Wu invariants $< 10^{-11}$, exact spectral DST-I Poisson solver $< 10^{-13}$).
+
+### Track 1 — 2D Laminar Lid-Driven Cavity PINN ($Re = 100$)
+
+Two-stage optimization (**Adam + CosineAnnealingLR → L-BFGS `strong_wolfe`**) with Sobol collocation points, Wang et al. (2021) Modified MLP, and both `primitive` $(u, v, p)$ and exact divergence-free `streamfunction` $(\psi, p)$ formulations.
+
+| Metric | PINN (`configs/default.yaml`) | Ghia et al. (1982) | Error |
 | :--- | :---: | :---: | :---: |
 | Centerline $u(0.5, y)$ | — | Table I (17 stations) | **1.07% rel. $L_2$** (MAE `0.0037`) |
 | Centerline $v(x, 0.5)$ | — | Table II (17 stations) | **2.96% rel. $L_2$** (MAE `0.0031`) |
@@ -83,90 +64,105 @@ cfd-torch-labs/
 | Primary vortex $\psi_{\min}$ | `-0.10030` | `-0.10342` | `3.0%` |
 | Interior PDE residual (RMS) | `0.0248` (`median 0.0146`) | `0` | — |
 
-### Track 2 — Square Duct TBNN Evolution (Leave-$Re$-Out: Train $Re \in \{1800, 2500, 3500\}$ → Test $Re = 2000$)
+<details>
+<summary><b>View Track 1 Visual Validation (Ghia 1982 Centerlines &amp; 2×2 CFD Dashboard)</b></summary>
+<p align="center">
+  <img src="docs/assets/figures/pinn_ghia1982_validation.png" alt="Ghia et al. 1982 centerline velocity validation" width="96%">
+</p>
+<p align="center">
+  <img src="docs/assets/figures/pinn_cavity_dashboard.png" alt="2x2 CFD diagnostic dashboard: streamlines, pressure, vorticity, PDE residual" width="92%">
+</p>
+</details>
 
-| Model | Invariants & Regularization | Test Frob. RMSE | Reduction vs. Boussinesq | $b_{22}-b_{33}$ $R^2$ | *A Posteriori* $|V_{\text{sec}}|$ Rel. $L_2$ |
+### Track 2 — 3D RANS Turbulence Closure & TBNN Evolution (Leave-$Re$-Out Square Duct)
+
+Strict physical generalization split: **Train** $Re \in \{1800, 2500, 3500\}$ · **Val** $Re = 2900$ · **Unseen Test** $Re = 2000$.
+
+| Model | Invariants &amp; Physics Regularization | Test Frob. RMSE | Reduction vs. Boussinesq | $b_{22}-b_{33}$ $R^2$ | *A Posteriori* $|V_{\text{sec}}|$ Rel. $L_2$ |
 | :--- | :--- | :---: | :---: | :---: | :---: |
 | `BoussinesqBaseline` | Linear ($C_\mu = 0.09$) | `0.1043` | — | `~0.0` | `96.11%` *(fails vortices)* |
 | **`LingTBNN` (2016)** | Pope 5 inv (`ling2016`), 8×30 Tanh | `0.02386` | **94.4%** | `0.9726` | — |
 | **`ResidualTBNN` (Post-2016)** | Pope 5 inv (`wu2018`) + $\mathcal{L}_{\text{real}}$ | `0.00344` | **96.3%** | `0.9992` | — |
 | **`DeepEnsembleTBNN` (Wu 47 + UQ)** | **Wu 47 inv** + M=5 $\beta$-NLL + $\mathcal{L}_{\text{real}}$ | **`0.00342`** | **96.7%** | **`0.9994`** | **`2.01%`** *(8 vortices recovered)* |
 
----
-
-## Installation (`uv`)
-
-```bash
-git clone git@github.com:will-theodoro/cfd-torch-labs.git
-cd cfd-torch-labs
-uv sync --group dev
-```
-
-*(On Windows, `pyproject.toml` automatically resolves CUDA-enabled PyTorch wheels via the configured `pytorch-cu132` index.)*
+<details>
+<summary><b>View Track 2 Visual Diagnostics (UQ Calibration &amp; Lumley Barycentric Map)</b></summary>
+<p align="center">
+  <img src="docs/assets/figures/tbnn_uq_diagnostics.png" alt="TBNN epistemic/total uncertainty and calibration curve" width="98%">
+</p>
+<p align="center">
+  <img src="docs/assets/figures/tbnn_barycentric_map.png" alt="Lumley/Banerjee barycentric anisotropy triangle" width="56%">
+</p>
+</details>
 
 ---
 
-## Usage
+## Real Kaggle Data & OpenFOAM Integration
 
-### Unified Multi-Method CLI (`run.py`)
+### 1. Cross-Platform Kaggle Downloader (McConkey et al., 2021)
+Datasets are never committed to Git. Set `KAGGLE_USERNAME`/`KAGGLE_KEY` (or `~/.kaggle/kaggle.json`) and run on Windows, Linux, or macOS:
+
 ```bash
-# List all registered CFD methods and models
-uv run python run.py --list-methods
-
-# Track 1: Laminar Lid-Driven Cavity PINN (Adam + L-BFGS + Ghia 1982 validation)
-uv run python run.py --method pinn --config configs/default.yaml
-
-# Track 2: Classic Ling et al. (2016) TBNN on leave-Re-out square duct
-uv run python run.py --method tbnn --config configs/tbnn/ling2016_duct_synthetic.yaml
-
-# Track 2: Post-2016 ResidualTBNN (Wu 2018 scaling + differentiable realizability loss)
-uv run python run.py --method tbnn --config configs/tbnn/residual_tbnn_realizable.yaml
-
-# Track 2: Wu (2018) 47 invariants + Deep Ensemble UQ + a posteriori square-duct RANS solver
-uv run python run.py --method tbnn --config configs/tbnn/wu2018_47inv_ensemble_uq.yaml
-```
-
-### Real McConkey et al. (2021) Kaggle Square-Duct Dataset (Windows / Linux / macOS)
-Datasets are never committed to Git. Use the cross-platform Python downloader (requires `KAGGLE_USERNAME`/`KAGGLE_KEY` env vars or `~/.kaggle/kaggle.json`):
-```bash
-# List curated Kaggle CFD datasets
 uv run python scripts/download_kaggle_dataset.py --list
-
-# Download and preprocess McConkey et al. (2021) square duct cases in one cross-platform command
 uv run python scripts/download_kaggle_dataset.py --dataset mcconkey-turbulence --prepare-duct
-
-# Train Wu (2018) 47-invariant Deep Ensemble TBNN on real McConkey DNS/RANS cases
 uv run python run.py --method tbnn --config configs/tbnn/mcconkey_wu2018_uq_npz.yaml
 ```
 
-### OpenFOAM & Native C++ / Rust Model Export
-Export any trained TBNN checkpoint to **TorchScript** (`tbnn_openfoam.pt` for LibTorch/OpenFOAM `tbnnFoam`) and **portable JSON** (`tbnn_weights.json` for zero-dependency Rust/C++ extensions):
+### 2. OpenFOAM ASCII Field I/O & TorchScript / JSON ABI Export
+Export any trained TBNN checkpoint to **TorchScript** (`tbnn_openfoam.pt` for LibTorch / OpenFOAM `tbnnFoam`) and **portable JSON ABI v1.0** (`tbnn_weights.json` for zero-dependency Rust / C++ inference engines):
+
 ```bash
 uv run python scripts/export_tbnn_openfoam.py --checkpoint outputs/runs/<tbnn_run>/checkpoints/best.pt
 ```
 
-### Standalone Checkpoint Evaluation
-```bash
-uv run python eval.py --checkpoint outputs/runs/<pinn_run>/checkpoints/best.pt
-uv run python eval_tbnn.py --checkpoint outputs/runs/<tbnn_run>/checkpoints/best.pt
-```
+- Native OpenFOAM ASCII reader/writer (`volScalarField`, `volVectorField`, `volTensorField`, `volSymmTensorField`) with explicit `fvc::grad(U)` transpose handling lives in [`src/io/openfoam.py`](src/io/openfoam.py).
+- ParaView `.vtk` export is generated automatically on every PINN run.
 
-### Scientific Verification Suite & Linter
-```bash
-uv run ruff check .
-uv run pytest -v
+---
+
+## Extensible Architecture
+
+New turbulence closures and CFD solvers plug cleanly into [`src/core/registry.py`](src/core/registry.py) via `@MODEL_REGISTRY.register(...)` and `@METHOD_REGISTRY.register(...)`:
+
+```text
+cfd-torch-labs/
+├── configs/
+│   ├── default.yaml                          # Track 1: Re=100 Cavity PINN (primitive, Modified MLP)
+│   ├── cavity_re100_streamfunction.yaml      # Track 1: Re=100 divergence-free streamfunction PINN
+│   ├── cavity_re400.yaml                     # Track 1: Re=400 Cavity PINN with Fourier features
+│   └── tbnn/                                 # Track 2: Ling (2016), ResidualTBNN, Wu 47 + UQ, McConkey NPZ
+├── src/
+│   ├── core/registry.py                      # MODEL_REGISTRY & METHOD_REGISTRY
+│   ├── physics/
+│   │   ├── navier_stokes.py                  # 2D NS residuals, vorticity, Kovasznay exact solution
+│   │   └── turbulence/                       # kinematics, Pope (5 inv / 10 T), Wu (47 inv), Lumley realizability
+│   ├── models/                               # CFDNet (PINN), Boussinesq/LingTBNN/ResidualTBNN, UQ Ensembles
+│   ├── solvers/duct_secondary_rans.py        # PyTorch spectral DST-I a posteriori duct secondary-flow solver
+│   ├── io/openfoam.py                        # Cross-platform OpenFOAM ASCII field reader/writer
+│   ├── benchmarks/                           # Ghia et al. (1982) & duct anisotropy / UQ calibration metrics
+│   ├── data/                                 # Sobol/LHS PINN samplers & synthetic / McConkey .npz duct loaders
+│   └── utils/                                # Reproducibility (CUDA/MPS/CPU), CFD & barycentric visualizations
+├── scripts/                                  # download_kaggle_dataset, prepare_mcconkey_duct, export_tbnn_openfoam, benchmark_gpu
+├── tests/                                    # 57 float64 mathematical verification & end-to-end smoke tests
+├── docs/                                     # Bilingual EN/PT-BR KaTeX mindmaps, conceptual guides & showcase figures
+└── run.py                                    # Unified CLI (`--list-methods`, `--method pinn|tbnn`)
 ```
 
 ---
 
-## Roadmap
+## Citation & License
 
-- [x] Method-agnostic registry (`MODEL_REGISTRY` / `METHOD_REGISTRY`) & unified `run.py` CLI
-- [x] Track 1: Verified 2D NS PINN (`primitive` & `streamfunction`), Adam + L-BFGS, Ghia (1982) V&V, ParaView `.vtk`
-- [x] Track 2: Pope (1975) 5 invariants & 10 $SO(3)$-equivariant basis tensors, Lumley/Banerjee realizability & barycentric map
-- [x] Track 2: `BoussinesqBaseline`, `LingTBNN` (2016), and `ResidualTBNN` (Boussinesq-anchored + Wu 2018 scaling + $\mathcal{L}_{\text{real}}$)
-- [x] Real DNS/RANS data preprocessing CLI for McConkey et al. (2021) Kaggle dataset (`scripts/prepare_mcconkey_duct.py`)
-- [x] Extended 47-invariant integrity basis (Wu, Xiao & Paterson 2018 with $\nabla p, \nabla k$) & UQ (`HeteroscedasticTBNN` + `DeepEnsembleTBNN`)
-- [x] *A posteriori* 2D square-duct secondary-flow RANS solver in PyTorch (`src/solvers/duct_secondary_rans.py`)
-- [ ] OpenFOAM (`tbnnFoam`) C++/TorchScript weight export & coupled 3D case validation
-- [ ] Track 3: Neural Operators (FNO / DeepONet) & transient turbulent flows
+If you use **cfd-torch-labs** in academic work, benchmarks, or teaching, use GitHub's **"Cite this repository"** button ([`CITATION.cff`](CITATION.cff)) or:
+
+```bibtex
+@software{teodoro_silva_2026_cfd_torch_labs,
+  author  = {Teodoro Silva, Wiliam},
+  title   = {{CFD Torch Labs: Scientific Machine Learning for Navier-Stokes PINNs and Equivariant TBNN Turbulence Closures}},
+  year    = {2026},
+  version = {0.1.0},
+  url     = {https://github.com/will-theodoro/cfd-torch-labs},
+  license = {MIT}
+}
+```
+
+Released under the [MIT License](LICENSE). See [CHANGELOG.md](CHANGELOG.md) for release history.
