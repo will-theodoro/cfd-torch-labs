@@ -109,15 +109,24 @@ uv run python scripts/download_kaggle_dataset.py --dataset mcconkey-turbulence -
 uv run python run.py --method tbnn --config configs/tbnn/mcconkey_wu2018_uq_npz.yaml
 ```
 
-### 2. OpenFOAM ASCII Field I/O & TorchScript / JSON ABI Export
-Export any trained TBNN checkpoint to **TorchScript** (`tbnn_openfoam.pt` for LibTorch / OpenFOAM `tbnnFoam`) and **portable JSON ABI v1.0** (`tbnn_weights.json` for zero-dependency Rust / C++ inference engines):
+### 2. OpenFOAM ASCII Field I/O, Direct Case Inference & Native Export
+This repository provides the **pure-Python cross-platform OpenFOAM bridge** (zero local OpenFOAM compilation required):
 
 ```bash
+# Run a priori TBNN inference directly on an OpenFOAM ASCII time directory (writes b_tbnn, R_tbnn, nut_tbnn)
+uv run python scripts/predict_openfoam_case.py --checkpoint outputs/runs/<tbnn_run>/checkpoints/best.pt --time-dir case/1000
+
+# Export trained TBNN to TorchScript (LibTorch / cfd-openfoam-tbnn) and portable JSON ABI v1.0 (cfd-kernels-rs)
 uv run python scripts/export_tbnn_openfoam.py --checkpoint outputs/runs/<tbnn_run>/checkpoints/best.pt
 ```
 
 - Native OpenFOAM ASCII reader/writer (`volScalarField`, `volVectorField`, `volTensorField`, `volSymmTensorField`) with explicit `fvc::grad(U)` transpose handling lives in [`src/io/openfoam.py`](src/io/openfoam.py).
 - ParaView `.vtk` export is generated automatically on every PINN run.
+
+### 3. Companion Native Ecosystem Repositories
+Heavy native toolchains (OpenFOAM `wmake`/C++ and Rust `PyO3`/`maturin`) are intentionally decoupled into dedicated companion repositories sharing the `tbnn_openfoam.pt` and `tbnn_weights.json` (ABI v1.0) contracts:
+- **[`cfd-openfoam-tbnn`](https://github.com/will-theodoro/cfd-openfoam-tbnn)** — OpenFOAM C++ `RASModel` and `tbnnFoam` solvers for coupled 3D *a posteriori* RANS validation.
+- **[`cfd-kernels-rs`](https://github.com/will-theodoro/cfd-kernels-rs)** — High-performance Rust (`PyO3`/`maturin` + C-ABI) kernels for fast OpenFOAM field I/O, `float64` tensor algebra, and zero-LibTorch TBNN inference.
 
 ---
 
@@ -143,7 +152,7 @@ cfd-torch-labs/
 │   ├── benchmarks/                           # Ghia et al. (1982) & duct anisotropy / UQ calibration metrics
 │   ├── data/                                 # Sobol/LHS PINN samplers & synthetic / McConkey .npz duct loaders
 │   └── utils/                                # Reproducibility (CUDA/MPS/CPU), CFD & barycentric visualizations
-├── scripts/                                  # download_kaggle_dataset, prepare_mcconkey_duct, export_tbnn_openfoam, benchmark_gpu
+├── scripts/                                  # download_kaggle_dataset, prepare_mcconkey_duct, predict_openfoam_case, export_tbnn_openfoam, benchmark_gpu
 ├── tests/                                    # 57 float64 mathematical verification & end-to-end smoke tests
 ├── docs/                                     # Bilingual EN/PT-BR KaTeX mindmaps, conceptual guides & showcase figures
 └── run.py                                    # Unified CLI (`--list-methods`, `--method pinn|tbnn`)
