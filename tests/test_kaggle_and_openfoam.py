@@ -23,6 +23,7 @@ from scripts.export_tbnn_openfoam import export_tbnn_checkpoint
 from scripts.predict_openfoam_case import predict_openfoam_time_dir
 from src.data.turbulence_dataset import generate_synthetic_square_duct_case
 from src.io.openfoam import (
+    has_rust_kernels,
     load_openfoam_time_directory,
     read_openfoam_internal_field,
     write_openfoam_scalar_field,
@@ -176,9 +177,12 @@ def test_export_tbnn_openfoam_torchscript_and_json_parity(
     assert json_path.exists()
 
     json_meta = json.loads(json_path.read_text(encoding="utf-8"))
+    assert json_meta["schema_version"] == "1.1"
     assert json_meta["model_name"] == model_name
     assert json_meta["invariant_set"] == invariant_set
     assert json_meta["expect_openfoam_grad"] is True
+    assert "min_log_var" in json_meta and "max_log_var" in json_meta
+    assert isinstance(has_rust_kernels(), bool)
 
     # Reload TorchScript model with zero Python model class dependency and run inference
     ts_module = torch.jit.load(str(ts_path))
