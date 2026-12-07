@@ -1,0 +1,57 @@
+experiment_name: "cavity_re400_primitive"
+seed: 42
+deterministic: false
+output_root: "outputs/runs"
+
+physics:
+  reynolds: 400.0
+  rho: 1.0
+  u_lid: 1.0
+  length: 1.0
+  nu: 0.0025
+  formulation: "primitive"
+
+sampling:
+  method: "sobol"
+  n_collocation: 16384
+  n_boundary_per_edge: 512
+  corner_eps: 0.002
+  resample_every: 0
+
+model:
+  architecture: "modified_mlp"
+  in_dim: 2
+  out_dim: 3
+  hidden_dim: 96
+  num_layers: 6
+  activation: "tanh"
+  normalize_inputs: true
+  fourier_features: 16
+  fourier_scale: 1.5
+
+training:
+  dtype: "float32"
+  pressure_gauge: "mean"
+  pressure_ref_point: [0.5, 0.0]
+  log_every: 250
+  loss_weights:
+    continuity: 1.0
+    momentum: 1.0
+    boundary: 25.0
+    pressure: 1.0
+  adam:
+    epochs: 6000
+    lr: 1.0e-3
+    scheduler: "cosine"
+    min_lr: 1.0e-5
+  lbfgs:
+    enabled: true
+    max_iter: 2500
+    lr: 1.0
+    history_size: 100
+    line_search_fn: "strong_wolfe"
+
+evaluation:
+  grid_size: 128
+  export_vtk: true
+  run_ghia_benchmark: true

@@ -1,18 +1,62 @@
-experiment_name: "cavity_flow_re100"
+experiment_name: "cavity_re100_primitive"
 seed: 42
+deterministic: false
+output_root: "outputs/runs"
 
 physics:
   reynolds: 100.0
   rho: 1.0
-  nu: 0.01  # Viscosidade cinemática
+  u_lid: 1.0
+  length: 1.0
+  nu: 0.01
+  formulation: "primitive"  # "primitive" (u, v, p) or "streamfunction" (psi, p)
+
+sampling:
+  method: "sobol"           # "sobol", "lhs", or "uniform"
+  n_collocation: 8192
+  n_boundary_per_edge: 256
+  corner_eps: 0.002
+  resample_every: 0         # 0 keeps a fixed low-discrepancy set (ideal for L-BFGS)
 
 model:
-  in_dim: 2       # (x, y)
-  out_dim: 3      # (u, v, p)
+  architecture: "modified_mlp"  # "mlp" or "modified_mlp" (Wang et al., 2021)
+  in_dim: 2
+  out_dim: 3
   hidden_dim: 64
   num_layers: 5
+  activation: "tanh"            # Smooth activations only: "tanh", "silu", "gelu"
+  normalize_inputs: true
+  fourier_features: 0
+  fourier_scale: 1.0
 
 training:
-  epochs: 5000
-  lr: 1.0e-3
-  n_collocation: 10000
+  dtype: "float32"
+  pressure_gauge: "mean"        # "mean" (zero-mean pressure) or "point"
+  pressure_ref_point: [0.5, 0.0]
+  log_every: 200
+  loss_weights:
+    continuity: 1.0
+    momentum: 1.0
+    boundary: 20.0
+    pressure: 1.0
+  adam:
+    epochs: 4000
+    lr: 1.0e-3
+    scheduler: "cosine"
+    min_lr: 1.0e-5
+    step_size: 1000
+    gamma: 0.5
+    grad_clip: null
+  lbfgs:
+    enabled: true
+    max_iter: 1500
+    lr: 1.0
+    history_size: 50
+    line_search_fn: "strong_wolfe"
+    tolerance_grad: 1.0e-7
+    tolerance_change: 1.0e-9
+
+evaluation:
+  grid_size: 128
+  export_vtk: true
+  run_ghia_benchmark: true

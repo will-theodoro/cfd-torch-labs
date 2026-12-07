@@ -1,0 +1,48 @@
+# Template for real DNS/RANS square duct data (e.g., McConkey et al. 2021 / Kaggle / OpenFOAM)
+# Each .npz file should contain: grad_u (N,3,3), k (N,), epsilon (N,), b_ref (N,3,3)
+# Optional keys: coords (N,2), grid_shape (2,), reynolds (scalar).
+experiment_name: "tbnn_ling2016_square_duct_dns"
+seed: 42
+deterministic: false
+output_root: "outputs/runs"
+
+dataset:
+  source: "npz"
+  train_files:
+    - "data/processed/square_duct/duct_Re1800.npz"
+    - "data/processed/square_duct/duct_Re2600.npz"
+    - "data/processed/square_duct/duct_Re3500.npz"
+  val_files:
+    - "data/processed/square_duct/duct_Re2900.npz"
+  test_files:
+    - "data/processed/square_duct/duct_Re2000.npz"
+  openfoam_grad: false  # Set true if grad_u was exported directly from OpenFOAM fvc::grad(U)
+
+features:
+  scaling: "ling2016"
+  invariant_norm: "rational"
+  max_norm: 10.0
+  standardize: true
+
+model:
+  name: "ling_tbnn"
+  n_invariants: 5
+  n_basis: 10
+  hidden_dim: 30
+  num_layers: 8
+  activation: "tanh"
+  dropout: 0.0
+  c_mu: 0.09
+
+training:
+  dtype: "float32"
+  epochs: 200
+  batch_size: 256
+  lr: 1.0e-3
+  min_lr: 1.0e-5
+  weight_decay: 1.0e-5
+  lambda_realizability: 0.5
+  lambda_coeff_l2: 1.0e-5
+  grad_clip: 5.0
+  enforce_realizability_eval: true
+  log_every: 20

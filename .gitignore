@@ -1,15 +1,21 @@
-# Python e ambientes
+# Python & environments
 __pycache__/
 *.py[cod]
 .venv/
+.pytest_cache/
+.ruff_cache/
 
+# Local / machine-specific helper scripts & doc generator utility
 setup_project.py
+init-env.bat
+tools/cfd-mindmaps-builder/
 
-# Dados pesados de CFD e checkpoints
+# Heavy CFD data, checkpoints, and run artifacts
 data/raw/
 data/processed/
 outputs/checkpoints/
 outputs/figures/
+outputs/runs/
 
 *.pt
 *.pth

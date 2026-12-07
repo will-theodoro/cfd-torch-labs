@@ -1,0 +1,141 @@
+"""Quantitative a priori turbulence closure evaluation metrics for TBNNs."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+import torch
+
+from src.physics.turbulence.realizability import (
+    realizability_violation_rate,
+    reynolds_stress_from_anisotropy,
+)
+
+_SYM_COMPONENTS: tuple[tuple[str, int, int], ...] = (
+    ("b11", 0, 0),
+    ("b22", 1, 1),
+    ("b33", 2, 2),
+    ("b12", 0, 1),
+    ("b13", 0, 2),
+    ("b23", 1, 2),
+)
+
+
+def _r2_score(y_true: np.ndarray, y_pred: np.ndarray) -> float:
+    ss_res = float(np.sum((y_true - y_pred) ** 2))
+    ss_tot = float(np.sum((y_true - np.mean(y_true)) ** 2))
+    if ss_tot < 1e-14:
+        return 1.0 if ss_res < 1e-14 else 0.0
+    return 1.0 - ss_res / ss_tot
+
+
+def compute_secondary_vorticity_source(
+    b_grid: np.ndarray,
+    k_grid: np.ndarray,
+    dy: float,
+    dz: float,
+) -> np.ndarray:
+    """Compute turbulent source term of longitudinal vorticity Omega_x in a square duct.
+
+    Source = d^2/(dy dz)(<v'^2> - <w'^2>) + (d^2/dz^2 - d^2/dy^2)(<v'w'>)
+    where <v'^2> - <w'^2> = 2k (b_22 - b_33) and <v'w'> = 2k b_23.
+    """
+    normal_diff = 2.0 * k_grid * (b_grid[:, :, 1, 1] - b_grid[:, :, 2, 2])
+    shear_yz = 2.0 * k_grid * b_grid[:, :, 1, 2]
+
+    d_dy = np.gradient(normal_diff, dy, axis=0)
+    d2_dydz = np.gradient(d_dy, dz, axis=1)
+
+    d2_dz2 = np.gradient(np.gradient(shear_yz, dz, axis=1), dz, axis=1)
+    d2_dy2 = np.gradient(np.gradient(shear_yz, dy, axis=0), dy, axis=0)
+    return d2_dydz + (d2_dz2 - d2_dy2)
+
+
+def evaluate_anisotropy_predictions(
+    b_pred: torch.Tensor,
+    b_ref: torch.Tensor,
+    b_boussinesq: torch.Tensor | None = None,
+    k: torch.Tensor | None = None,
+    coords: np.ndarray | None = None,
+    grid_shape: tuple[int, int] | None = None,
+) -> dict[str, Any]:
+    """Compute comprehensive a priori TBNN error, realizability, and physics diagnostics."""
+    pred_np = b_pred.detach().cpu().numpy()
+    ref_np = b_ref.detach().cpu().numpy()
+
+    diff = pred_np - ref_np
+    rmse_frob = float(np.sqrt(np.mean(np.sum(diff**2, axis=(-2, -1)))))
+    rmse_elem = float(np.sqrt(np.mean(diff**2)))
+    mae_elem = float(np.mean(np.abs(diff)))
+
+    per_component: dict[str, dict[str, float]] = {}
+    for label, i, j in _SYM_COMPONENTS:
+        y_t = ref_np[:, i, j]
+        y_p = pred_np[:, i, j]
+        per_component[label] = {
+            "rmse": float(np.sqrt(np.mean((y_p - y_t) ** 2))),
+            "mae": float(np.mean(np.abs(y_p - y_t))),
+            "r2": _r2_score(y_t, y_p),
+        }
+
+    # Secondary-flow driver: normal stress anisotropy difference b_22 - b_33
+    nd_ref = ref_np[:, 1, 1] - ref_np[:, 2, 2]
+    nd_pred = pred_np[:, 1, 1] - pred_np[:, 2, 2]
+    normal_diff_rmse = float(np.sqrt(np.mean((nd_pred - nd_ref) ** 2)))
+    normal_diff_r2 = _r2_score(nd_ref, nd_pred)
+
+    metrics: dict[str, Any] = {
+        "rmse_frobenius": rmse_frob,
+        "rmse_elementwise": rmse_elem,
+        "mae_elementwise": mae_elem,
+        "realizability_violation_rate": realizability_violation_rate(b_pred),
+        "ref_realizability_violation_rate": realizability_violation_rate(b_ref),
+        "normal_diff_b22_minus_b33": {
+            "rmse": normal_diff_rmse,
+            "r2": normal_diff_r2,
+        },
+        "components": per_component,
+    }
+
+    if b_boussinesq is not None:
+        bous_np = b_boussinesq.detach().cpu().numpy()
+        bous_frob = float(np.sqrt(np.mean(np.sum((bous_np - ref_np) ** 2, axis=(-2, -1)))))
+        bous_nd_rmse = float(
+            np.sqrt(np.mean(((bous_np[:, 1, 1] - bous_np[:, 2, 2]) - nd_ref) ** 2))
+        )
+        improvement = (1.0 - rmse_frob / max(bous_frob, 1e-12)) * 100.0
+        metrics["boussinesq_baseline"] = {
+            "rmse_frobenius": bous_frob,
+            "normal_diff_b22_minus_b33_rmse": bous_nd_rmse,
+            "realizability_violation_rate": realizability_violation_rate(b_boussinesq),
+            "tbnn_frob_rmse_reduction_pct": float(improvement),
+        }
+
+    if k is not None:
+        r_pred = reynolds_stress_from_anisotropy(b_pred, k).detach().cpu().numpy()
+        r_ref = reynolds_stress_from_anisotropy(b_ref, k).detach().cpu().numpy()
+        metrics["reynolds_stress_rmse"] = float(np.sqrt(np.mean((r_pred - r_ref) ** 2)))
+
+        if grid_shape is not None and coords is not None:
+            ny, nz = grid_shape
+            if ny * nz == pred_np.shape[0]:
+                yy = coords[:, 0].reshape(ny, nz)
+                zz = coords[:, 1].reshape(ny, nz)
+                dy = float(abs(yy[1, 0] - yy[0, 0]))
+                dz = float(abs(zz[0, 1] - zz[0, 0]))
+                k_grid = k.detach().cpu().numpy().reshape(ny, nz)
+                src_ref = compute_secondary_vorticity_source(
+                    ref_np.reshape(ny, nz, 3, 3), k_grid, dy, dz
+                )
+                src_pred = compute_secondary_vorticity_source(
+                    pred_np.reshape(ny, nz, 3, 3), k_grid, dy, dz
+                )
+                # Exclude 2-cell border for clean 2nd-order finite differences
+                sl = (slice(2, -2), slice(2, -2))
+                metrics["secondary_vorticity_source"] = {
+                    "rmse": float(np.sqrt(np.mean((src_pred[sl] - src_ref[sl]) ** 2))),
+                    "r2": _r2_score(src_ref[sl].ravel(), src_pred[sl].ravel()),
+                }
+
+    return metrics

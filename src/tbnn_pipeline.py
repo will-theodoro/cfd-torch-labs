@@ -1,0 +1,531 @@
+"""End-to-end TBNN training, leave-Re-out validation, and diagnostic export pipeline."""
+
+from __future__ import annotations
+
+import copy
+import csv
+import json
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+from torch.utils.data import DataLoader, TensorDataset
+
+from src.benchmarks.duct_anisotropy import evaluate_anisotropy_predictions
+from src.core.registry import MODEL_REGISTRY
+from src.data.turbulence_dataset import (
+    TurbulenceCase,
+    generate_synthetic_square_duct_case,
+    load_npz_case,
+    prepare_tbnn_features,
+)
+from src.models.tbnn import BaseTBNN, BoussinesqBaseline
+from src.physics.turbulence.realizability import (
+    project_realizable,
+    realizability_penalty_loss,
+    realizability_violation_rate,
+)
+from src.tbnn_config import (
+    TBNNExperimentConfig,
+    save_tbnn_config,
+    tbnn_config_from_dict,
+    tbnn_config_to_dict,
+)
+from src.utils.reproducibility import (
+    collect_environment_metadata,
+    resolve_device,
+    resolve_dtype,
+    set_seed,
+)
+from src.utils.tbnn_visualization import (
+    plot_anisotropy_parity,
+    plot_barycentric_map,
+    plot_duct_normal_anisotropy_section,
+    plot_tbnn_history,
+)
+
+
+def build_tbnn_model(cfg: TBNNExperimentConfig) -> BaseTBNN:
+    """Instantiate a registered TBNN model from configuration."""
+    m = cfg.model
+    model_cls = MODEL_REGISTRY.get(m.name)
+    if m.name == "boussinesq":
+        return model_cls(c_mu=m.c_mu, n_invariants=m.n_invariants, n_basis=m.n_basis)
+    if m.name == "ling_tbnn":
+        return model_cls(
+            n_invariants=m.n_invariants,
+            n_basis=m.n_basis,
+            hidden_dim=m.hidden_dim,
+            num_layers=m.num_layers,
+            activation=m.activation,
+            dropout=m.dropout,
+        )
+    if m.name == "residual_tbnn":
+        return model_cls(
+            n_invariants=m.n_invariants,
+            n_basis=m.n_basis,
+            hidden_dim=m.hidden_dim,
+            num_blocks=m.num_blocks,
+            activation=m.activation,
+            dropout=m.dropout,
+            c_mu_anchor=m.c_mu,
+        )
+    return model_cls(n_invariants=m.n_invariants, n_basis=m.n_basis)
+
+
+def _load_split_cases(
+    cfg: TBNNExperimentConfig,
+) -> tuple[list[TurbulenceCase], list[TurbulenceCase], list[TurbulenceCase]]:
+    ds = cfg.dataset
+    if ds.source == "synthetic_duct":
+        train_cases = [
+            generate_synthetic_square_duct_case(
+                re, grid_size=ds.synthetic_grid_size, seed=cfg.seed
+            )
+            for re in ds.train_reynolds
+        ]
+        val_re_list = ds.val_reynolds if ds.val_reynolds else ds.test_reynolds
+        val_cases = [
+            generate_synthetic_square_duct_case(
+                re, grid_size=ds.synthetic_grid_size, seed=cfg.seed + 17
+            )
+            for re in val_re_list
+        ]
+        test_cases = [
+            generate_synthetic_square_duct_case(
+                re, grid_size=ds.synthetic_grid_size, seed=cfg.seed + 31
+            )
+            for re in ds.test_reynolds
+        ]
+        return train_cases, val_cases, test_cases
+
+    train_cases = [load_npz_case(p, openfoam_grad=ds.openfoam_grad) for p in ds.train_files]
+    val_files = ds.val_files if ds.val_files else ds.test_files
+    val_cases = [load_npz_case(p, openfoam_grad=ds.openfoam_grad) for p in val_files]
+    test_cases = [load_npz_case(p, openfoam_grad=ds.openfoam_grad) for p in ds.test_files]
+    return train_cases, val_cases, test_cases
+
+
+def _predict_dataset(
+    model: BaseTBNN,
+    dataset: TensorDataset,
+    device: torch.device,
+    batch_size: int = 2048,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Run batched inference returning (b_pred, b_ref, k, coeffs) on CPU."""
+    model.eval()
+    loader = DataLoader(dataset, batch_size=batch_size, shuffle=False)
+    preds, refs, ks, coeffs_list = [], [], [], []
+    with torch.no_grad():
+        for inv, basis, b_ref, k in loader:
+            inv_d = inv.to(device)
+            basis_d = basis.to(device)
+            g = model.predict_coefficients(inv_d)
+            b_hat = torch.einsum("...n,...nij->...ij", g, basis_d[..., : model.n_basis, :, :])
+            preds.append(b_hat.cpu())
+            refs.append(b_ref.cpu())
+            ks.append(k.cpu())
+            coeffs_list.append(g.cpu())
+    return (
+        torch.cat(preds, dim=0),
+        torch.cat(refs, dim=0),
+        torch.cat(ks, dim=0),
+        torch.cat(coeffs_list, dim=0),
+    )
+
+
+def _compute_batch_loss(
+    model: BaseTBNN,
+    inv: torch.Tensor,
+    basis: torch.Tensor,
+    b_ref: torch.Tensor,
+    cfg: TBNNExperimentConfig,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    coeffs = model.predict_coefficients(inv)
+    b_pred = torch.einsum("...n,...nij->...ij", coeffs, basis[..., : model.n_basis, :, :])
+    mse = torch.mean((b_pred - b_ref) ** 2)
+
+    loss = mse
+    real_pen = torch.zeros((), device=inv.device, dtype=inv.dtype)
+    if cfg.training.lambda_realizability > 0.0:
+        real_pen = realizability_penalty_loss(b_pred)
+        loss = loss + cfg.training.lambda_realizability * real_pen
+
+    if cfg.training.lambda_coeff_l2 > 0.0:
+        loss = loss + cfg.training.lambda_coeff_l2 * torch.mean(coeffs**2)
+
+    return loss, mse, real_pen
+
+
+def _save_tbnn_checkpoint(
+    path: Path,
+    model: BaseTBNN,
+    cfg: TBNNExperimentConfig,
+    feature_stats: dict[str, Any],
+    best_val_loss: float,
+) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(
+        {
+            "model_state_dict": {k: v.detach().cpu() for k, v in model.state_dict().items()},
+            "config": tbnn_config_to_dict(cfg),
+            "feature_stats": feature_stats,
+            "best_val_loss": float(best_val_loss),
+        },
+        path,
+    )
+
+
+def evaluate_tbnn_cases(
+    model: BaseTBNN,
+    test_cases: list[TurbulenceCase],
+    cfg: TBNNExperimentConfig,
+    feature_stats: dict[str, Any],
+    run_dir: Path,
+    device: torch.device,
+    dtype: torch.dtype,
+    history: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Evaluate TBNN vs Boussinesq on test cases, save metrics, arrays, and figures."""
+    fig_dir = run_dir / "figures"
+    fig_dir.mkdir(parents=True, exist_ok=True)
+
+    boussinesq = BoussinesqBaseline(
+        c_mu=cfg.model.c_mu,
+        n_invariants=cfg.model.n_invariants,
+        n_basis=cfg.model.n_basis,
+    ).to(device=device, dtype=dtype)
+
+    case_reports: dict[str, Any] = {}
+    all_pred_raw, all_pred_eval, all_ref, all_bous = [], [], [], []
+
+    for case in test_cases:
+        ds, _ = prepare_tbnn_features(
+            [case],
+            scaling=cfg.features.scaling,
+            invariant_norm=cfg.features.invariant_norm,
+            max_norm=cfg.features.max_norm,
+            openfoam_grad=False,  # already normalized in load_npz_case if needed
+            standardize=cfg.features.standardize,
+            standardize_stats=feature_stats,
+            dtype=dtype,
+        )
+        b_pred_raw, b_ref, k, _ = _predict_dataset(model, ds, device=device)
+        b_bous, _, _, _ = _predict_dataset(boussinesq, ds, device=device)
+
+        b_pred_eval = (
+            project_realizable(b_pred_raw)
+            if cfg.training.enforce_realizability_eval
+            else b_pred_raw
+        )
+
+        report = evaluate_anisotropy_predictions(
+            b_pred=b_pred_eval,
+            b_ref=b_ref,
+            b_boussinesq=b_bous,
+            k=k,
+            coords=case.coords,
+            grid_shape=case.grid_shape,
+        )
+        report["reynolds"] = case.reynolds
+        report["n_points"] = case.n_points
+        report["raw_realizability_violation_rate"] = realizability_violation_rate(b_pred_raw)
+        case_reports[case.name] = report
+
+        all_pred_raw.append(b_pred_raw)
+        all_pred_eval.append(b_pred_eval)
+        all_ref.append(b_ref)
+        all_bous.append(b_bous)
+
+        # Generate spatial cross-section plot for the first gridded test case
+        if case.grid_shape is not None and case.coords is not None:
+            plot_duct_normal_anisotropy_section(
+                coords=case.coords,
+                grid_shape=case.grid_shape,
+                b_ref=b_ref,
+                b_pred=b_pred_eval,
+                b_boussinesq=b_bous,
+                save_path=fig_dir / f"duct_normal_anisotropy_{case.name}.png",
+                title=(
+                    f"Square Duct Normal Anisotropy (b₂₂ − b₃₃) — "
+                    f"{case.name} ({cfg.model.name})"
+                ),
+            )
+
+    cat_pred = torch.cat(all_pred_eval, dim=0)
+    cat_ref = torch.cat(all_ref, dim=0)
+    cat_bous = torch.cat(all_bous, dim=0)
+    cat_pred_raw = torch.cat(all_pred_raw, dim=0)
+
+    overall = evaluate_anisotropy_predictions(
+        b_pred=cat_pred,
+        b_ref=cat_ref,
+        b_boussinesq=cat_bous,
+    )
+    overall["raw_realizability_violation_rate"] = realizability_violation_rate(cat_pred_raw)
+
+    plot_barycentric_map(
+        b_ref=cat_ref,
+        b_pred=cat_pred,
+        b_boussinesq=cat_bous,
+        save_path=fig_dir / "barycentric_map.png",
+        title=f"Barycentric Anisotropy Map ({cfg.model.name})",
+    )
+    plot_anisotropy_parity(
+        b_ref=cat_ref,
+        b_pred=cat_pred,
+        b_boussinesq=cat_bous,
+        save_path=fig_dir / "anisotropy_parity.png",
+        title=f"Reynolds Stress Anisotropy Parity ({cfg.model.name})",
+    )
+
+    if history is None:
+        hist_path = run_dir / "history.json"
+        if hist_path.exists():
+            history = json.loads(hist_path.read_text(encoding="utf-8"))
+    if history:
+        plot_tbnn_history(history, fig_dir / "training_history.png")
+
+    np.savez_compressed(
+        run_dir / "predictions.npz",
+        b_ref=cat_ref.numpy(),
+        b_pred=cat_pred.numpy(),
+        b_pred_raw=cat_pred_raw.numpy(),
+        b_boussinesq=cat_bous.numpy(),
+    )
+
+    metrics: dict[str, Any] = {
+        "experiment_name": cfg.experiment_name,
+        "model": cfg.model.name,
+        "scaling": cfg.features.scaling,
+        "invariant_norm": cfg.features.invariant_norm,
+        "overall_test": overall,
+        "cases": case_reports,
+    }
+    (run_dir / "metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
+    return metrics
+
+
+def train_tbnn(
+    cfg: TBNNExperimentConfig,
+    device_str: str = "auto",
+    run_dir: str | Path | None = None,
+    skip_eval: bool = False,
+) -> tuple[Path, dict[str, Any] | None]:
+    """Train a TBNN turbulence closure with leave-Re-out validation and provenance capture."""
+    device = resolve_device(device_str)
+    dtype = resolve_dtype(cfg.training.dtype)
+    set_seed(cfg.seed, deterministic=cfg.deterministic)
+
+    if run_dir is None:
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        out_dir = Path(cfg.output_root) / f"{cfg.experiment_name}_{timestamp}"
+    else:
+        out_dir = Path(run_dir)
+    ckpt_dir = out_dir / "checkpoints"
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+
+    save_tbnn_config(cfg, out_dir / "config.yaml")
+    metadata = collect_environment_metadata(cfg.seed, device)
+    metadata["method"] = "tbnn"
+    metadata["model_name"] = cfg.model.name
+
+    train_cases, val_cases, test_cases = _load_split_cases(cfg)
+    train_ds, feature_stats = prepare_tbnn_features(
+        train_cases,
+        scaling=cfg.features.scaling,
+        invariant_norm=cfg.features.invariant_norm,
+        max_norm=cfg.features.max_norm,
+        standardize=cfg.features.standardize,
+        standardize_stats=None,
+        dtype=dtype,
+    )
+    val_ds, _ = prepare_tbnn_features(
+        val_cases,
+        scaling=cfg.features.scaling,
+        invariant_norm=cfg.features.invariant_norm,
+        max_norm=cfg.features.max_norm,
+        standardize=cfg.features.standardize,
+        standardize_stats=feature_stats,
+        dtype=dtype,
+    )
+    (out_dir / "feature_stats.json").write_text(
+        json.dumps(feature_stats, indent=2), encoding="utf-8"
+    )
+
+    model = build_tbnn_model(cfg).to(device=device, dtype=dtype)
+    trainable_params = [p for p in model.parameters() if p.requires_grad]
+    n_params = sum(p.numel() for p in trainable_params)
+    metadata["trainable_parameters"] = n_params
+
+    print(f"[cfd-torch-labs:tbnn] Experiment: {cfg.experiment_name}", flush=True)
+    print(
+        f"[cfd-torch-labs:tbnn] Model: {cfg.model.name} ({n_params:,} params) | "
+        f"Device: {device} | Scaling: {cfg.features.scaling}",
+        flush=True,
+    )
+    print(
+        f"[cfd-torch-labs:tbnn] Splits (Leave-Re-Out) — "
+        f"Train: {[c.name for c in train_cases]} ({len(train_ds)} pts) | "
+        f"Val: {[c.name for c in val_cases]} ({len(val_ds)} pts) | "
+        f"Test: {[c.name for c in test_cases]}",
+        flush=True,
+    )
+
+    history: list[dict[str, Any]] = []
+    best_val_loss = float("inf")
+    best_state = copy.deepcopy(model.state_dict())
+    t_start = time.perf_counter()
+
+    if trainable_params and cfg.training.epochs > 0:
+        train_loader = DataLoader(
+            train_ds,
+            batch_size=cfg.training.batch_size,
+            shuffle=True,
+            drop_last=False,
+        )
+        optimizer = torch.optim.AdamW(
+            trainable_params,
+            lr=cfg.training.lr,
+            weight_decay=cfg.training.weight_decay,
+        )
+        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+            optimizer,
+            T_max=max(cfg.training.epochs, 1),
+            eta_min=cfg.training.min_lr,
+        )
+
+        for epoch in range(1, cfg.training.epochs + 1):
+            model.train()
+            running_loss = 0.0
+            n_batches = 0
+            for inv, basis, b_ref, _ in train_loader:
+                inv_d = inv.to(device)
+                basis_d = basis.to(device)
+                b_ref_d = b_ref.to(device)
+
+                optimizer.zero_grad(set_to_none=True)
+                loss, _, _ = _compute_batch_loss(model, inv_d, basis_d, b_ref_d, cfg)
+                loss.backward()
+                if cfg.training.grad_clip is not None:
+                    torch.nn.utils.clip_grad_norm_(trainable_params, cfg.training.grad_clip)
+                optimizer.step()
+
+                running_loss += float(loss.detach().item())
+                n_batches += 1
+
+            scheduler.step()
+            train_loss = running_loss / max(n_batches, 1)
+
+            # Validation evaluation
+            b_val_pred, b_val_ref, _, _ = _predict_dataset(model, val_ds, device=device)
+            val_mse = float(torch.mean((b_val_pred - b_val_ref) ** 2).item())
+            val_real_viol = realizability_violation_rate(b_val_pred)
+
+            if val_mse < best_val_loss:
+                best_val_loss = val_mse
+                best_state = copy.deepcopy(model.state_dict())
+
+            lr_now = optimizer.param_groups[0]["lr"]
+            row = {
+                "epoch": epoch,
+                "train_loss": train_loss,
+                "val_loss": val_mse,
+                "val_realizability_violation": val_real_viol,
+                "lr": lr_now,
+            }
+            history.append(row)
+
+            if epoch == 1 or epoch % cfg.training.log_every == 0 or epoch == cfg.training.epochs:
+                print(
+                    f"[TBNN {epoch:04d}/{cfg.training.epochs}] "
+                    f"Train: {train_loss:.3e} | Val MSE: {val_mse:.3e} | "
+                    f"Val Unrealizable: {val_real_viol:.2%} | lr: {lr_now:.2e}",
+                    flush=True,
+                )
+
+    elapsed = time.perf_counter() - t_start
+    metadata["training_time_seconds"] = round(elapsed, 3)
+    metadata["best_val_mse"] = float(best_val_loss)
+
+    _save_tbnn_checkpoint(ckpt_dir / "last.pt", model, cfg, feature_stats, best_val_loss)
+    model.load_state_dict(best_state)
+    _save_tbnn_checkpoint(ckpt_dir / "best.pt", model, cfg, feature_stats, best_val_loss)
+
+    (out_dir / "history.json").write_text(json.dumps(history, indent=2), encoding="utf-8")
+    if history:
+        with (out_dir / "history.csv").open("w", newline="", encoding="utf-8") as fh:
+            writer = csv.DictWriter(fh, fieldnames=list(history[0].keys()))
+            writer.writeheader()
+            writer.writerows(history)
+    (out_dir / "metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+
+    metrics: dict[str, Any] | None = None
+    if not skip_eval:
+        metrics = evaluate_tbnn_cases(
+            model=model,
+            test_cases=test_cases,
+            cfg=cfg,
+            feature_stats=feature_stats,
+            run_dir=out_dir,
+            device=device,
+            dtype=dtype,
+            history=history,
+        )
+        ov = metrics["overall_test"]
+        bous = ov["boussinesq_baseline"]
+        print(
+            f"[TBNN Test] Frob RMSE: {ov['rmse_frobenius']:.5f} "
+            f"(Boussinesq: {bous['rmse_frobenius']:.5f}, "
+            f"reduction: {bous['tbnn_frob_rmse_reduction_pct']:.1f}%) | "
+            f"b22-b33 R²: {ov['normal_diff_b22_minus_b33']['r2']:.4f} | "
+            f"Unrealizable (raw/eval): "
+            f"{ov['raw_realizability_violation_rate']:.2%}/"
+            f"{ov['realizability_violation_rate']:.2%}",
+            flush=True,
+        )
+        print(f"[cfd-torch-labs:tbnn] Artifacts saved under: {out_dir}", flush=True)
+
+    return out_dir, metrics
+
+
+def evaluate_tbnn_checkpoint(
+    checkpoint_path: str | Path,
+    device_str: str = "auto",
+    output_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Load a saved TBNN checkpoint and evaluate it on the configured test split."""
+    ckpt = Path(checkpoint_path)
+    if not ckpt.exists():
+        raise FileNotFoundError(f"TBNN checkpoint not found: {ckpt}")
+
+    device = resolve_device(device_str)
+    payload = torch.load(ckpt, map_location=device, weights_only=True)
+    cfg = tbnn_config_from_dict(payload["config"])
+    feature_stats = payload["feature_stats"]
+    dtype = resolve_dtype(cfg.training.dtype)
+
+    model = build_tbnn_model(cfg).to(device=device, dtype=dtype)
+    model.load_state_dict(payload["model_state_dict"])
+    model.eval()
+
+    _, _, test_cases = _load_split_cases(cfg)
+    if output_dir is not None:
+        out_dir = Path(output_dir)
+    elif ckpt.parent.name == "checkpoints":
+        out_dir = ckpt.parent.parent
+    else:
+        out_dir = ckpt.parent
+
+    return evaluate_tbnn_cases(
+        model=model,
+        test_cases=test_cases,
+        cfg=cfg,
+        feature_stats=feature_stats,
+        run_dir=out_dir,
+        device=device,
+        dtype=dtype,
+    )

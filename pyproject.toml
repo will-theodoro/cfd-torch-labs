@@ -38,3 +38,13 @@ torch = [
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+exclude = ["tools", "setup_project.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "PLR0402"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-q"
