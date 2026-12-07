@@ -9,6 +9,8 @@ output_root: "outputs/runs"
 dataset:
   source: "npz"
   train_files:
+    - "data/processed/square_duct/duct_Re1100.npz"
+    - "data/processed/square_duct/duct_Re1500.npz"
     - "data/processed/square_duct/duct_Re1800.npz"
     - "data/processed/square_duct/duct_Re2600.npz"
     - "data/processed/square_duct/duct_Re3500.npz"
@@ -37,12 +39,13 @@ model:
 training:
   dtype: "float32"
   epochs: 200
-  batch_size: 256
-  lr: 1.0e-3
+  batch_size: 2048
+  lr: 2.0e-3
   min_lr: 1.0e-5
   weight_decay: 1.0e-5
   lambda_realizability: 0.5
   lambda_coeff_l2: 1.0e-5
   grad_clip: 5.0
   enforce_realizability_eval: true
+  run_aposteriori_solver: false
   log_every: 20

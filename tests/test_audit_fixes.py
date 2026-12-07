@@ -409,3 +409,58 @@ def test_pinn_primitive_respects_create_graph_false() -> None:
     assert not u.requires_grad
     assert not v.requires_grad
     assert not p.requires_grad
+
+
+def test_kaggle_cli_v2_auth_and_mcconkey_csv_pair_ingestion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts.download_kaggle_dataset import has_kaggle_cli_auth
+    from scripts.prepare_mcconkey_duct import convert_mcconkey_csv_pair
+    from src.data.turbulence_dataset import load_npz_case
+
+    cfg_dir = tmp_path / "kaggle_v2"
+    cfg_dir.mkdir()
+    (cfg_dir / "access_token").write_text("dummy_token", encoding="utf-8")
+    monkeypatch.setenv("KAGGLE_CONFIG_DIR", str(cfg_dir))
+    monkeypatch.delenv("KAGGLE_API_TOKEN", raising=False)
+    assert has_kaggle_cli_auth() is True
+
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    rans_cols = [
+        "komegasst_U_1", "komegasst_U_2", "komegasst_U_3",
+        "komegasst_k", "komegasst_epsilon",
+        "komegasst_gradU_11", "komegasst_gradU_12", "komegasst_gradU_13",
+        "komegasst_gradU_21", "komegasst_gradU_22", "komegasst_gradU_23",
+        "komegasst_gradU_31", "komegasst_gradU_32", "komegasst_gradU_33",
+        "komegasst_gradp_1", "komegasst_gradp_2", "komegasst_gradp_3",
+        "komegasst_gradk_1", "komegasst_gradk_2", "komegasst_gradk_3",
+        "komegasst_C_1", "komegasst_C_2", "komegasst_C_3",
+        "Case",
+    ]
+    ref_cols = ["REF_b_11", "REF_b_12", "REF_b_13", "REF_b_22", "REF_b_23", "REF_b_33", "Case"]
+
+    rans_lines = [",".join(rans_cols)]
+    ref_lines = [",".join(ref_cols)]
+    for y in (-0.25, 0.25):
+        for z in (-0.25, 0.25):
+            rans_lines.append(
+                f"1.0,0.0,0.0,0.02,0.01,0.0,2.0,1.0,0.0,0.0,0.0,0.0,0.0,0.0,"
+                f"-0.01,0.0,0.0,0.0,0.01,0.01,0.0,{y},{z},squareDuctAve_Re_2000"
+            )
+            ref_lines.append("0.1,0.05,0.02,-0.04,0.01,-0.06,squareDuctAve_Re_2000")
+
+    (raw_dir / "komegasst.csv").write_text("\n".join(rans_lines) + "\n", encoding="utf-8")
+    (raw_dir / "REF.csv").write_text("\n".join(ref_lines) + "\n", encoding="utf-8")
+
+    out_dir = tmp_path / "processed"
+    paths = convert_mcconkey_csv_pair(raw_dir, "komegasst", out_dir)
+    assert len(paths) == 1
+    assert paths[0].name == "duct_Re2000.npz"
+
+    case = load_npz_case(paths[0])
+    assert case.n_points == 4
+    assert case.reynolds == 2000.0
+    assert case.grad_p is not None and case.grad_k is not None and case.u_mean is not None
+    assert case.grid_shape == (2, 2)
+

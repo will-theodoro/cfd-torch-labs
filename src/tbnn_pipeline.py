@@ -460,93 +460,107 @@ def evaluate_tbnn_cases(
                 if cfg.training.run_aposteriori_solver:
                     yy = case.coords[:, 0].reshape(ny, nz)
                     zz = case.coords[:, 1].reshape(ny, nz)
-                    dy = float(abs(yy[1, 0] - yy[0, 0]))
-                    dz = float(abs(zz[0, 1] - zz[0, 0]))
-                    nu_val = (
-                        case.nu
-                        if case.nu is not None and case.nu > 0
-                        else (2.0 / max(case.reynolds, 100.0))
+                    dy_diffs = np.abs(np.diff(yy[:, 0]))
+                    dz_diffs = np.abs(np.diff(zz[0, :]))
+                    is_uniform = (
+                        float(dy_diffs.max() / max(float(dy_diffs.min()), 1e-12)) < 1.05
+                        and float(dz_diffs.max() / max(float(dz_diffs.min()), 1e-12)) < 1.05
                     )
-                    # Decompose TBNN into Wu (2018) implicit nu_t_eff and explicit b_perp
-                    with torch.no_grad():
-                        inv_all = ds.tensors[0].to(device=device, dtype=dtype)
-                        bas_all = ds.tensors[1].to(device=device, dtype=dtype)
-                        b_lin_all, _, coeffs_all = model.predict_decomposed(inv_all, bas_all)
-                        b_lin_cpu = b_lin_all.cpu()
-                        g1_cpu = coeffs_all[:, 0].cpu().double()
-                    b_perp_pred = (b_pred_eval - b_lin_cpu).numpy().reshape(ny, nz, 3, 3)
-                    nu_t_pred = (
-                        effective_eddy_viscosity_from_g1(
-                            g1_cpu,
-                            grad_u_f64,
-                            k_f64,
-                            eps_f64,
-                            scaling=cfg.features.scaling,
-                            max_norm=cfg.features.max_norm,
+                    if not is_uniform:
+                        print(
+                            f"[cfd-torch-labs:tbnn] Skipping uniform-grid 2D DST-I solver for "
+                            f"stretched mesh {case.name} (use cfd-openfoam-tbnn for stretched 3D "
+                            f"a posteriori RANS).",
+                            flush=True,
                         )
-                        .numpy()
-                        .reshape(ny, nz)
-                    )
+                    else:
+                        dy = float(np.mean(dy_diffs))
+                        dz = float(np.mean(dz_diffs))
+                        nu_val = (
+                            case.nu
+                            if case.nu is not None and case.nu > 0
+                            else (2.0 / max(case.reynolds, 100.0))
+                        )
+                        # Decompose TBNN into Wu (2018) implicit nu_t_eff and explicit b_perp
+                        with torch.no_grad():
+                            inv_all = ds.tensors[0].to(device=device, dtype=dtype)
+                            bas_all = ds.tensors[1].to(device=device, dtype=dtype)
+                            b_lin_all, _, coeffs_all = model.predict_decomposed(inv_all, bas_all)
+                            b_lin_cpu = b_lin_all.cpu()
+                            g1_cpu = coeffs_all[:, 0].cpu().double()
+                        b_perp_pred = (b_pred_eval - b_lin_cpu).numpy().reshape(ny, nz, 3, 3)
+                        nu_t_pred = (
+                            effective_eddy_viscosity_from_g1(
+                                g1_cpu,
+                                grad_u_f64,
+                                k_f64,
+                                eps_f64,
+                                scaling=cfg.features.scaling,
+                                max_norm=cfg.features.max_norm,
+                            )
+                            .numpy()
+                            .reshape(ny, nz)
+                        )
 
-                    coupled_closure = _make_coupled_duct_closure(
-                        model=model,
-                        cfg=cfg,
-                        feature_stats=feature_stats,
-                        base_grad_u=grad_u_f64.reshape(ny, nz, 3, 3).clone(),
-                        k_f64=k_f64,
-                        eps_f64=eps_f64,
-                        grad_p_f64=(
-                            torch.tensor(case.grad_p, dtype=torch.float64)
-                            if case.grad_p is not None
-                            else None
-                        ),
-                        grad_k_f64=(
-                            torch.tensor(case.grad_k, dtype=torch.float64)
-                            if case.grad_k is not None
-                            else None
-                        ),
-                        base_u_mean=(
-                            torch.tensor(case.u_mean, dtype=torch.float64)
-                            .reshape(ny, nz, 3)
-                            .clone()
-                            if case.u_mean is not None
-                            else None
-                        ),
-                        dy=dy,
-                        dz=dz,
-                        ny=ny,
-                        nz=nz,
-                        device=device,
-                        dtype=dtype,
-                    )
+                        coupled_closure = _make_coupled_duct_closure(
+                            model=model,
+                            cfg=cfg,
+                            feature_stats=feature_stats,
+                            base_grad_u=grad_u_f64.reshape(ny, nz, 3, 3).clone(),
+                            k_f64=k_f64,
+                            eps_f64=eps_f64,
+                            grad_p_f64=(
+                                torch.tensor(case.grad_p, dtype=torch.float64)
+                                if case.grad_p is not None
+                                else None
+                            ),
+                            grad_k_f64=(
+                                torch.tensor(case.grad_k, dtype=torch.float64)
+                                if case.grad_k is not None
+                                else None
+                            ),
+                            base_u_mean=(
+                                torch.tensor(case.u_mean, dtype=torch.float64)
+                                .reshape(ny, nz, 3)
+                                .clone()
+                                if case.u_mean is not None
+                                else None
+                            ),
+                            dy=dy,
+                            dz=dz,
+                            ny=ny,
+                            nz=nz,
+                            device=device,
+                            dtype=dtype,
+                        )
 
-                    ap_metrics, ap_solutions = evaluate_aposteriori_duct_flow(
-                        b_pred_grid=b_pred_eval.numpy().reshape(ny, nz, 3, 3),
-                        b_ref_grid=b_ref.numpy().reshape(ny, nz, 3, 3),
-                        b_boussinesq_grid=b_bous.numpy().reshape(ny, nz, 3, 3),
-                        k_grid=case.k.reshape(ny, nz),
-                        eps_grid=case.epsilon.reshape(ny, nz),
-                        dy=dy,
-                        dz=dz,
-                        nu=nu_val,
-                        c_mu=cfg.model.c_mu,
-                        max_iter=cfg.training.aposteriori_max_iter,
-                        device=device,
-                        b_nonlinear_pred_grid=b_perp_pred,
-                        nu_t_pred_grid=nu_t_pred,
-                        closure_fn=coupled_closure,
-                    )
-                    report["aposteriori_secondary_flow"] = ap_metrics
-                    plot_aposteriori_secondary_flow(
-                        coords=case.coords,
-                        grid_shape=case.grid_shape,
-                        solutions=ap_solutions,
-                        save_path=fig_dir / f"aposteriori_secondary_flow_{case.name}.png",
-                        title=(
-                            f"A Posteriori Square-Duct Secondary Flow — "
-                            f"{case.name} ({cfg.model.name})"
-                        ),
-                    )
+                        ap_metrics, ap_solutions = evaluate_aposteriori_duct_flow(
+                            b_pred_grid=b_pred_eval.numpy().reshape(ny, nz, 3, 3),
+                            b_ref_grid=b_ref.numpy().reshape(ny, nz, 3, 3),
+                            b_boussinesq_grid=b_bous.numpy().reshape(ny, nz, 3, 3),
+                            k_grid=case.k.reshape(ny, nz),
+                            eps_grid=case.epsilon.reshape(ny, nz),
+                            dy=dy,
+                            dz=dz,
+                            nu=nu_val,
+                            c_mu=cfg.model.c_mu,
+                            max_iter=cfg.training.aposteriori_max_iter,
+                            device=device,
+                            b_nonlinear_pred_grid=b_perp_pred,
+                            nu_t_pred_grid=nu_t_pred,
+                            closure_fn=coupled_closure,
+                        )
+                        report["aposteriori_secondary_flow"] = ap_metrics
+                        plot_aposteriori_secondary_flow(
+                            coords=case.coords,
+                            grid_shape=case.grid_shape,
+                            solutions=ap_solutions,
+                            save_path=fig_dir / f"aposteriori_secondary_flow_{case.name}.png",
+                            title=(
+                                f"A Posteriori Square-Duct Secondary Flow — "
+                                f"{case.name} ({cfg.model.name})"
+                            ),
+                        )
 
         case_reports[case.name] = report
         all_pred_raw.append(b_pred_raw)
