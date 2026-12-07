@@ -5,6 +5,17 @@ trace-free tensor S and three antisymmetric tensors {R, A_p, A_k}, where A_p and
 encode the nondimensionalized pressure gradient and TKE gradient as skew-symmetric
 tensors via the Levi-Civita dual: (A_v)_ij = -epsilon_ijk v_k.
 
+Mathematical remarks:
+  - Polynomial integrity basis vs. functional basis: the input tuple {S, R, A_p, A_k}
+    carries 5 + 3 + 3 + 3 = 14 components minus 3 SO(3) rotational degrees of freedom =
+    11 independent functional degrees of freedom (the numerical Jacobian rank is 11).
+    The 47 invariants form a minimal *polynomial integrity basis*, not a minimal
+    functional basis; downstream networks should expect collinearity across features.
+  - Proper rotation SO(3) vs. full orthogonal group O(3): because A_p and A_k are built
+    via the Levi-Civita pseudotensor from polar vectors (grad p, grad k), 20 of the 47
+    invariants are odd (flip sign) under improper reflections Q in O(3) \\ SO(3), while
+    27 are even. All 47 are strictly invariant under proper rotations Q in SO(3).
+
 Reference:
     J.-L. Wu, H. Xiao, and E. G. Paterson, "Physics-informed machine learning approach
     for augmenting turbulence models: A comprehensive framework",

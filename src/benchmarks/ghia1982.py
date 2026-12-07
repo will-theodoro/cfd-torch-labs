@@ -191,8 +191,7 @@ GHIA_REFERENCES: dict[int, GhiaReference] = {
             dtype=np.float64,
         ),
         x_coords=_GHIA_X,
-        # Note: v at x=0.9063 (-0.23827) is reproduced verbatim from Ghia et al. (1982) Table II;
-        # the CFD literature notes this single entry is a printing anomaly in the original paper.
+        # Reproduced verbatim from Ghia, Ghia & Shin (1982), Table II (Re = 400).
         v_centerline=np.array(
             [
                 0.00000,

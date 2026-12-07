@@ -11,9 +11,9 @@
 Bridges verified 2D Navier–Stokes **PINNs** (Ghia 1982: `1.07%` rel. $L_2$) and the evolution of **$SO(3)$-equivariant TBNN** turbulence closures from Ling et al. (2016) to Wu et al. (2018) 47 invariants, Deep Ensemble UQ, OpenFOAM export, and *a posteriori* secondary-flow RANS validation.
 
 <p align="center">
-  <img src="docs/assets/figures/tbnn_aposteriori_secondary_flow.png" alt="A posteriori square-duct secondary flow: DNS vs Boussinesq vs Wu 2018 47-invariant Deep Ensemble TBNN" width="100%">
+  <img src="docs/assets/figures/tbnn_aposteriori_secondary_flow.png" alt="Synthetic square-duct secondary-flow verification: Reference vs Boussinesq vs Wu 2018 47-invariant Deep Ensemble TBNN" width="100%">
   <br>
-  <em><b>A posteriori PyTorch RANS validation (square duct, unseen Re = 2000):</b> Linear Boussinesq misses Prandtl's 8 corner vortices (96.11% rel. L₂ error), while our SO(3)-equivariant Wu (2018) 47-invariant Deep Ensemble TBNN recovers all 8 counter-rotating vortices to <b>2.01% rel. L₂</b>.</em>
+  <em><b>Synthetic square-duct verification benchmark (unseen Re = 2000):</b> Illustrates the end-to-end TBNN + Wu (2018) implicit/explicit secondary-flow solver pipeline on a controlled nonlinear synthetic anisotropy target. Linear Boussinesq produces zero corner vortices (V = W = 0), while the SO(3)-equivariant Wu (2018) 47-invariant Deep Ensemble TBNN reproduces the 8 counter-rotating vortices of the reference constitutive law. For real DNS turbulence benchmarks, use the Kaggle McConkey et al. (2021) pipeline below.</em>
 </p>
 
 ---
@@ -30,7 +30,7 @@ uv run python run.py --method tbnn --config configs/tbnn/wu2018_47inv_ensemble_u
 > **Want to run the Lid-Driven Cavity PINN or mathematical verification suite instead?**
 > ```bash
 > uv run python run.py --method pinn --config configs/default.yaml   # Adam + L-BFGS + Ghia (1982) V&V
-> uv run pytest -v                                                   # 57 float64 MMS, SO(3) & solver tests
+> uv run pytest -v                                                   # 65 float64 MMS, SO(3) & solver tests
 > ```
 
 ---
@@ -51,7 +51,7 @@ Explore the offline KaTeX-rendered **interactive mindmaps** and **step-by-step d
 
 ## Verified Benchmark Results
 
-All results below were measured on an **NVIDIA RTX 3050 Laptop GPU** and are backed by **57 automated `float64` verification & unit tests** (exact Kovasznay MMS $< 10^{-11}$, exact $SO(3)$ invariance across all 47 Wu invariants $< 10^{-11}$, exact spectral DST-I Poisson solver $< 10^{-13}$).
+All results below were measured on an **NVIDIA RTX 3050 Laptop GPU** and are backed by **65 automated `float64` verification & unit tests** (exact Kovasznay MMS $< 10^{-11}$, exact $SO(3)$ invariance across all 47 Wu invariants $< 10^{-11}$ with verified functional Jacobian rank 11 and 27/20 $O(3)$ reflection parity, Pope-10 pointwise rank 5, exact Boussinesq / Wu-2018 $\nu_t^{\text{eff}}$ scaling, and exact spectral DST-I Poisson solver $< 10^{-13}$).
 
 ### Track 1 — 2D Laminar Lid-Driven Cavity PINN ($Re = 100$)
 
@@ -75,16 +75,23 @@ Two-stage optimization (**Adam + CosineAnnealingLR → L-BFGS `strong_wolfe`**) 
 </p>
 </details>
 
-### Track 2 — 3D RANS Turbulence Closure & TBNN Evolution (Leave-$Re$-Out Square Duct)
+### Track 2 — 3D RANS Turbulence Closure & TBNN Evolution (Synthetic Square-Duct Verification)
 
-Strict physical generalization split: **Train** $Re \in \{1800, 2500, 3500\}$ · **Val** $Re = 2900$ · **Unseen Test** $Re = 2000$.
+> [!NOTE]
+> **Scientific Scope & Verification Caveat:** The built-in square-duct configs (`ling2016_duct_synthetic.yaml`, `residual_tbnn_realizable.yaml`, `wu2018_47inv_ensemble_uq.yaml`) evaluate on a **synthetic constitutive law** (`generate_synthetic_square_duct_case`, constructed in the Pope/Wu tensor basis with added realizable noise) to provide a fast, deterministic, zero-download verification benchmark for training, Lumley realizability, UQ calibration, and Wu (2018) implicit/explicit secondary-flow coupling. Because the synthetic target lies in the Pope tensor family, these numbers measure **pipeline & constitutive-law recovery** rather than generalization on physical DNS turbulence. For real physical DNS/LES evaluation, download the **McConkey et al. (2021)** dataset and run `configs/tbnn/mcconkey_wu2018_uq_npz.yaml` (see [Real Kaggle Data & OpenFOAM Integration](#real-kaggle-data--openfoam-integration)).
 
-| Model | Invariants &amp; Physics Regularization | Test Frob. RMSE | Reduction vs. Boussinesq | $b_{22}-b_{33}$ $R^2$ | *A Posteriori* $|V_{\text{sec}}|$ Rel. $L_2$ |
-| :--- | :--- | :---: | :---: | :---: | :---: |
-| `BoussinesqBaseline` | Linear ($C_\mu = 0.09$) | `0.1043` | — | `~0.0` | `96.11%` *(fails vortices)* |
-| **`LingTBNN` (2016)** | Pope 5 inv (`ling2016`), 8×30 Tanh | `0.02386` | **94.4%** | `0.9726` | — |
-| **`ResidualTBNN` (Post-2016)** | Pope 5 inv (`wu2018`) + $\mathcal{L}_{\text{real}}$ | `0.00344` | **96.3%** | `0.9992` | — |
-| **`DeepEnsembleTBNN` (Wu 47 + UQ)** | **Wu 47 inv** + M=5 $\beta$-NLL + $\mathcal{L}_{\text{real}}$ | **`0.00342`** | **96.7%** | **`0.9994`** | **`2.01%`** *(8 vortices recovered)* |
+- **Leave-$Re$-Out split:** **Train** $Re \in \{1800, 2500, 3500\}$ · **Val** $Re = 2900$ (strictly required; never falls back to test) · **Unseen Test** $Re = 2000$.
+- **Mathematical structure:**
+  - The 10 Pope (1975) basis tensors span the 5D space of symmetric trace-free 3×3 tensors (pointwise rank 5); basis coefficients $g^{(n)}$ are regularized via `lambda_coeff_l2`.
+  - The 47 Wu (2018) invariants form a minimal **polynomial integrity basis** with 11 functional degrees of freedom and exact $SO(3)$ invariance (27 even / 20 odd under improper reflections $O(3)\setminus SO(3)$ because $A_p, A_k$ are Levi-Civita pseudotensors).
+  - The 2D duct secondary-flow solver uses Wu (2018) implicit/explicit coupling ($\nu_{\text{eff}} = \nu + \nu_t^{\text{eff}}$ implicit + only $b^{\perp}$ explicit, with exact $V=W=0$ for linear Boussinesq and two-way iterative closure re-evaluation).
+
+| Model (Synthetic Duct Verification) | Invariants &amp; Physics Regularization | *A Priori* Test Frob. RMSE | $b_{22}-b_{33}$ $R^2$ | Realizability Violation (Post-Proj) |
+| :--- | :--- | :---: | :---: | :---: |
+| Exact Linear Boussinesq | $b = -C_\mu (k/\varepsilon) S$ (exact $V=W=0$ coupled) | Baseline | `0.0` | `0.0%` |
+| **`LingTBNN` (2016)** | Pope 5 inv (`ling2016`), 8×30 Tanh | `~0.024` | `~0.97` | `0.0%` |
+| **`ResidualTBNN` (Post-2016)** | Pope 5 inv (`wu2018`) + $\mathcal{L}_{\text{real}}$ | `~0.0034` | `~0.999` | `0.0%` |
+| **`DeepEnsembleTBNN` (Wu 47 + UQ)** | **Wu 47 inv** + M=5 $\beta$-NLL (5-DoF UQ) + $\mathcal{L}_{\text{real}}$ | `~0.0034` | `~0.999` | `0.0%` |
 
 <details>
 <summary><b>View Track 2 Visual Diagnostics (UQ Calibration &amp; Lumley Barycentric Map)</b></summary>

@@ -190,10 +190,11 @@ def test_export_tbnn_openfoam_torchscript_and_json_parity(
     if invariant_set == "pope5":
         b_tot, b_lin, b_nonlin = ts_module(grad_of, k_t, eps_t)
     else:
-        assert case.grad_p is not None and case.grad_k is not None
+        assert case.grad_p is not None and case.grad_k is not None and case.u_mean is not None
         gp_t = torch.tensor(case.grad_p[:16], dtype=torch.float32)
         gk_t = torch.tensor(case.grad_k[:16], dtype=torch.float32)
-        b_tot, b_lin, b_nonlin = ts_module(grad_of, k_t, eps_t, gp_t, gk_t)
+        u_t = torch.tensor(case.u_mean[:16], dtype=torch.float32)
+        b_tot, b_lin, b_nonlin = ts_module(grad_of, k_t, eps_t, gp_t, gk_t, u_t)
 
     assert b_tot.shape == (16, 3, 3)
     assert b_lin.shape == (16, 3, 3)

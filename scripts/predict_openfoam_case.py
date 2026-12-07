@@ -18,7 +18,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import torch
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -32,6 +31,7 @@ from src.io.openfoam import (  # noqa: E402
 )
 from src.physics.turbulence.kinematics import (  # noqa: E402
     decompose_velocity_gradient,
+    effective_eddy_viscosity_from_g1,
     nondimensionalize_strain_rotation,
 )
 from src.physics.turbulence.pope_basis import (  # noqa: E402
@@ -127,9 +127,15 @@ def predict_openfoam_time_dir(
     final_viol = realizability_violation_rate(b_final)
 
     r_stress = reynolds_stress_from_anisotropy(b_final.double(), k).numpy()
-    nut_eff = np.maximum(-g1, 0.0) * (np.maximum(fields["k"], 1e-12) ** 2) / np.maximum(
-        fields["epsilon"], 1e-12
-    )
+    g1_t = torch.tensor(g1, dtype=torch.float64)
+    nut_eff = effective_eddy_viscosity_from_g1(
+        g1_t,
+        grad_u,
+        k,
+        eps,
+        scaling=cfg.features.scaling,
+        max_norm=cfg.features.max_norm,
+    ).numpy()
 
     b_path = write_openfoam_symm_tensor_field(
         b_final.numpy(),

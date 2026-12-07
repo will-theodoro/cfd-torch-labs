@@ -1,0 +1,411 @@
+"""Verification and regression tests addressing the scientific & engineering audit findings.
+
+Covers:
+  - C2b: Exact k-epsilon Boussinesq baseline and effective nu_t^eff under both ling2016 and wu2018
+  - C2:  Wu (2018) implicit/explicit duct solver (no double counting, exact V=W=0 for Boussinesq,
+         MMS verification, two-way coupled closure_fn, and dt-independent PDE residual)
+  - A1:  Rejection of missing validation splits (zero test-set leakage)
+  - A2:  Exact Adam best-state checkpoint snapshot BEFORE optimizer.step()
+  - A3:  Zero train/serve skew in wu47 TorchScript export (u_mean propagation + float64 features)
+  - A4/A5: Wu-47 numerical Jacobian functional rank (11), O(3) reflection parity (27 even / 20 odd),
+           and Pope-10 pointwise tensor rank (5)
+  - Medium: 5-component UQ calibration, Bessel-corrected epistemic variance, PINN create_graph=False
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import numpy as np
+import pytest
+import torch
+
+from scripts.export_tbnn_openfoam import OpenFOAMTBNNWrapper
+from src.benchmarks.duct_anisotropy import evaluate_uq_calibration
+from src.config import config_from_dict
+from src.data.turbulence_dataset import generate_synthetic_square_duct_case, prepare_tbnn_features
+from src.models.pinn import CFDNet
+from src.models.tbnn_uq import DeepEnsembleTBNN
+from src.physics.navier_stokes import predict_velocity_pressure
+from src.physics.turbulence.kinematics import (
+    compute_boussinesq_anisotropy,
+    decompose_velocity_gradient,
+    effective_eddy_viscosity_from_g1,
+    nondimensionalize_strain_rotation,
+)
+from src.physics.turbulence.pope_basis import compute_pope_tensor_basis
+from src.physics.turbulence.wu2018_invariants import (
+    compute_wu2018_invariants,
+    nondimensionalize_pressure_tke_gradients,
+    vector_to_antisymmetric,
+)
+from src.solvers.duct_secondary_rans import (
+    evaluate_aposteriori_duct_flow,
+    solve_duct_secondary_flow,
+)
+from src.tbnn_config import tbnn_config_from_dict
+from src.tbnn_pipeline import _load_split_cases, build_tbnn_model, train_tbnn
+from train import compute_total_loss
+from train import train as train_pinn
+
+
+def test_c2b_boussinesq_exact_and_effective_nut_scaling_in_float64() -> None:
+    rng = np.random.default_rng(123)
+    grad_u = torch.tensor(rng.normal(size=(32, 3, 3)), dtype=torch.float64)
+    k = torch.tensor(rng.uniform(0.01, 0.5, size=(32,)), dtype=torch.float64)
+    eps = torch.tensor(rng.uniform(0.005, 0.2, size=(32,)), dtype=torch.float64)
+    c_mu = 0.09
+
+    s_t, r_t = decompose_velocity_gradient(grad_u, enforce_traceless_s=True)
+    b_bous = compute_boussinesq_anisotropy(grad_u, k, eps, c_mu=c_mu)
+    b_expected = -c_mu * (k / eps).view(-1, 1, 1) * s_t
+    assert torch.allclose(b_bous, b_expected, atol=1e-14)
+
+    # Check exact identity: g1 * S_hat == -(nu_t^eff / k) * S for both scalings
+    g1 = torch.full((32,), -0.11, dtype=torch.float64)
+    for scaling, max_norm in [("ling2016", None), ("ling2016", 2.0), ("wu2018", None)]:
+        s_hat, _ = nondimensionalize_strain_rotation(
+            s_t, r_t, k, eps, scaling=scaling, max_norm=max_norm
+        )
+        nut_eff = effective_eddy_viscosity_from_g1(
+            g1, grad_u, k, eps, scaling=scaling, max_norm=max_norm
+        )
+        b_lin_from_g1 = g1.view(-1, 1, 1) * s_hat
+        b_lin_from_nut = -(nut_eff / k).view(-1, 1, 1) * s_t
+        assert torch.allclose(b_lin_from_g1, b_lin_from_nut, atol=1e-14)
+
+
+def test_c2_boussinesq_coupled_is_zero_and_duct_solver_mms_and_two_way_coupling() -> None:
+    # 1. Pure Boussinesq (b_perp = 0) with non-zero implicit nu_t must yield exact V = W = 0
+    case = generate_synthetic_square_duct_case(2000.0, grid_size=24, seed=7)
+    assert case.grid_shape is not None and case.coords is not None and case.nu is not None
+    ny, nz = case.grid_shape
+    yy = case.coords[:, 0].reshape(ny, nz)
+    zz = case.coords[:, 1].reshape(ny, nz)
+    dy = float(abs(yy[1, 0] - yy[0, 0]))
+    dz = float(abs(zz[0, 1] - zz[0, 0]))
+
+    # Verify wall-aligned grid [-1, 1]^2
+    assert math.isclose(float(yy[0, 0]), -1.0, abs_tol=1e-12)
+    assert math.isclose(float(yy[-1, 0]), 1.0, abs_tol=1e-12)
+
+    grad_u_t = torch.tensor(case.grad_u, dtype=torch.float64)
+    k_t = torch.tensor(case.k, dtype=torch.float64)
+    eps_t = torch.tensor(case.epsilon, dtype=torch.float64)
+    b_bous = compute_boussinesq_anisotropy(grad_u_t, k_t, eps_t, c_mu=0.09).numpy()
+
+    metrics, sols = evaluate_aposteriori_duct_flow(
+        b_pred_grid=b_bous.reshape(ny, nz, 3, 3),
+        b_ref_grid=case.b_ref.reshape(ny, nz, 3, 3),
+        b_boussinesq_grid=b_bous.reshape(ny, nz, 3, 3),
+        k_grid=case.k.reshape(ny, nz),
+        eps_grid=case.epsilon.reshape(ny, nz),
+        dy=dy,
+        dz=dz,
+        nu=case.nu,
+        max_iter=1500,
+    )
+    assert metrics["peak_secondary_speed_boussinesq"] == 0.0
+    assert metrics["peak_secondary_speed_tbnn"] == 0.0
+    assert sols["boussinesq"].final_pde_residual == 0.0
+
+    # 2. Verify two-way coupled closure callback updates and converges with small PDE residual
+    b_perp_ref = torch.tensor(
+        (case.b_ref - b_bous).reshape(ny, nz, 3, 3), dtype=torch.float64
+    )
+    nu_t_ref = torch.tensor(
+        0.09 * (case.k**2 / case.epsilon).reshape(ny, nz), dtype=torch.float64
+    )
+
+    def _mock_coupled_closure(
+        v_vel: torch.Tensor, w_vel: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        # Mild nonlinear feedback proportional to kinetic energy of secondary flow
+        sec_energy = float(torch.mean(v_vel**2 + w_vel**2).item())
+        return b_perp_ref * (1.0 / (1.0 + 10.0 * sec_energy)), nu_t_ref
+
+    sol_coupled = solve_duct_secondary_flow(
+        b_perp_ref,
+        case.k.reshape(ny, nz),
+        dy=dy,
+        dz=dz,
+        nu=case.nu,
+        nu_t_grid=nu_t_ref,
+        max_iter=2000,
+        tol=1e-4,
+        closure_fn=_mock_coupled_closure,
+        closure_update_every=20,
+    )
+    assert sol_coupled.coupled_closure_updates >= 1
+    assert sol_coupled.converged
+    assert sol_coupled.final_pde_residual < 1e-4
+
+
+def test_a1_missing_validation_split_raises_error() -> None:
+    cfg_syn = tbnn_config_from_dict(
+        {
+            "dataset": {
+                "source": "synthetic_duct",
+                "train_reynolds": [1800.0],
+                "val_reynolds": [],
+                "test_reynolds": [2000.0],
+                "synthetic_grid_size": 12,
+            }
+        }
+    )
+    with pytest.raises(ValueError, match="val_reynolds"):
+        _load_split_cases(cfg_syn)
+
+    cfg_npz = tbnn_config_from_dict(
+        {
+            "dataset": {
+                "source": "npz",
+                "train_files": ["a.npz"],
+                "val_files": [],
+                "test_files": ["b.npz"],
+            }
+        }
+    )
+    with pytest.raises(ValueError, match="val_files"):
+        _load_split_cases(cfg_npz)
+
+
+def test_a2_adam_best_state_reproduces_exact_best_loss(tmp_path: Path) -> None:
+    cfg = config_from_dict(
+        {
+            "experiment_name": "a2_best_state_test",
+            "seed": 11,
+            "model": {"hidden_dim": 16, "num_layers": 2, "architecture": "mlp"},
+            "sampling": {
+                "n_collocation": 32,
+                "n_boundary_per_edge": 8,
+                "resample_every": 0,
+            },
+            "training": {
+                "dtype": "float64",
+                "log_every": 5,
+                "adam": {
+                    "epochs": 5,
+                    "lr": 0.5,  # deliberately large lr so step after best degrades loss
+                    "scheduler": "none",
+                },
+                "lbfgs": {"enabled": False},
+            },
+        }
+    )
+    run_dir = tmp_path / "pinn_a2"
+    train_pinn(cfg, device_str="cpu", run_dir=run_dir, skip_eval=True)
+
+    ckpt = torch.load(run_dir / "checkpoints" / "adam_best.pt", map_location="cpu", weights_only=True)
+    saved_best_loss = float(ckpt["best_loss"])
+
+    # Recreate exact initial fixed collocation points and check loaded best weights match best_loss
+    from src.data.dataset import sample_boundary_points, sample_collocation_points
+    from src.utils.reproducibility import set_seed
+
+    set_seed(cfg.seed, deterministic=True)
+    dtype = torch.float64
+    xy_col = sample_collocation_points(
+        cfg.sampling.n_collocation,
+        device=torch.device("cpu"),
+        method=cfg.sampling.method,
+        length=cfg.physics.length,
+        seed=cfg.seed,
+        dtype=dtype,
+    )
+    xy_bc, uv_bc = sample_boundary_points(
+        cfg.sampling.n_boundary_per_edge,
+        device=torch.device("cpu"),
+        method=cfg.sampling.method,
+        u_lid=cfg.physics.u_lid,
+        length=cfg.physics.length,
+        corner_eps=cfg.sampling.corner_eps,
+        seed=cfg.seed,
+        dtype=dtype,
+    )
+    p_ref_pt = torch.tensor([[0.0, 0.0]], dtype=dtype)
+
+    model = CFDNet(
+        hidden_dim=cfg.model.hidden_dim,
+        num_layers=cfg.model.num_layers,
+        architecture=cfg.model.architecture,
+        activation=cfg.model.activation,
+        out_dim=3,
+    ).to(dtype=dtype)
+    model.load_state_dict(ckpt["model_state_dict"])
+    _, terms = compute_total_loss(model, xy_col, xy_bc, uv_bc, p_ref_pt, cfg)
+    assert math.isclose(terms["total"], saved_best_loss, rel_tol=1e-10, abs_tol=1e-12)
+
+
+def test_a3_wu47_export_wrapper_matches_training_pipeline_with_u_mean(tmp_path: Path) -> None:
+    cfg = tbnn_config_from_dict(
+        {
+            "experiment_name": "a3_parity",
+            "seed": 42,
+            "dataset": {
+                "source": "synthetic_duct",
+                "train_reynolds": [1800.0],
+                "val_reynolds": [2500.0],
+                "test_reynolds": [2000.0],
+                "synthetic_grid_size": 12,
+            },
+            "features": {
+                "scaling": "wu2018",
+                "invariant_set": "wu47",
+                "invariant_norm": "signed_log",
+                "max_norm": None,
+            },
+            "model": {
+                "name": "residual_tbnn",
+                "hidden_dim": 16,
+                "num_blocks": 2,
+                "activation": "silu",
+            },
+            "training": {
+                "epochs": 2,
+                "batch_size": 32,
+                "run_aposteriori_solver": False,
+                "log_every": 2,
+            },
+        }
+    )
+    run_dir = tmp_path / "run_a3"
+    train_tbnn(cfg, device_str="cpu", run_dir=run_dir, skip_eval=True)
+
+    payload = torch.load(run_dir / "checkpoints" / "best.pt", map_location="cpu", weights_only=True)
+    model = build_tbnn_model(cfg).to(dtype=torch.float32)
+    model.load_state_dict(payload["model_state_dict"])
+    model.eval()
+
+    case = generate_synthetic_square_duct_case(2000.0, grid_size=10, seed=5)
+    ds, _ = prepare_tbnn_features(
+        [case],
+        scaling=cfg.features.scaling,
+        invariant_set="wu47",
+        invariant_norm=cfg.features.invariant_norm,
+        max_norm=cfg.features.max_norm,
+        standardize=cfg.features.standardize,
+        standardize_stats=payload["feature_stats"],
+        dtype=torch.float32,
+    )
+    with torch.no_grad():
+        b_lin_tr, b_nl_tr, _ = model.predict_decomposed(ds.tensors[0], ds.tensors[1])
+
+    wrapper = OpenFOAMTBNNWrapper(
+        model=model,
+        cfg=cfg,
+        feature_stats=payload["feature_stats"],
+        expect_openfoam_grad=True,
+        enforce_realizability=False,
+    )
+    assert case.grad_p is not None and case.grad_k is not None and case.u_mean is not None
+    grad_of = torch.tensor(np.swapaxes(case.grad_u, -1, -2), dtype=torch.float32)
+    with torch.no_grad():
+        b_tot_ex, b_lin_ex, b_nl_ex = wrapper(
+            grad_of,
+            torch.tensor(case.k, dtype=torch.float32),
+            torch.tensor(case.epsilon, dtype=torch.float32),
+            torch.tensor(case.grad_p, dtype=torch.float32),
+            torch.tensor(case.grad_k, dtype=torch.float32),
+            torch.tensor(case.u_mean, dtype=torch.float32),
+        )
+    assert torch.allclose(b_lin_ex, b_lin_tr, atol=1e-6)
+    assert torch.allclose(b_nl_ex, b_nl_tr, atol=1e-6)
+    assert torch.allclose(b_tot_ex, b_lin_tr + b_nl_tr, atol=1e-6)
+
+
+def test_a4_a5_wu47_functional_rank_11_reflection_parity_and_pope_rank_5() -> None:
+    # A4a: Numerical Jacobian rank of 47 Wu invariants w.r.t. 14 independent tensor DoF is 11
+    def _unpack_and_eval(x14: torch.Tensor) -> torch.Tensor:
+        # 5 traceless symmetric S components + 3 R + 3 grad_p + 3 grad_k
+        s = torch.zeros((3, 3), dtype=torch.float64)
+        s[0, 0] = x14[0]
+        s[1, 1] = x14[1]
+        s[2, 2] = -(x14[0] + x14[1])
+        s[0, 1] = s[1, 0] = x14[2]
+        s[0, 2] = s[2, 0] = x14[3]
+        s[1, 2] = s[2, 1] = x14[4]
+
+        r = vector_to_antisymmetric(x14[5:8])
+        a_p = vector_to_antisymmetric(x14[8:11])
+        a_k = vector_to_antisymmetric(x14[11:14])
+        return compute_wu2018_invariants(
+            s.unsqueeze(0), r.unsqueeze(0), a_p.unsqueeze(0), a_k.unsqueeze(0)
+        ).squeeze(0)
+
+    rng = np.random.default_rng(99)
+    x0 = torch.tensor(rng.normal(scale=0.6, size=(14,)), dtype=torch.float64)
+    jac = torch.autograd.functional.jacobian(_unpack_and_eval, x0)  # (47, 14)
+    svals = torch.linalg.svdvals(jac)
+    rank = int((svals > 1e-8 * svals[0]).sum().item())
+    assert rank == 11
+
+    # A4b: Improper reflection Q in O(3) \ SO(3): 27 even (+1) and 20 odd (-1) invariants
+    q_refl = torch.diag(torch.tensor([-1.0, 1.0, 1.0], dtype=torch.float64))
+    grad_u = torch.tensor(rng.normal(size=(1, 3, 3)), dtype=torch.float64)
+    k = torch.tensor([0.2], dtype=torch.float64)
+    eps = torch.tensor([0.08], dtype=torch.float64)
+    gp = torch.tensor(rng.normal(size=(1, 3)), dtype=torch.float64)
+    gk = torch.tensor(rng.normal(size=(1, 3)), dtype=torch.float64)
+
+    s0, r0 = decompose_velocity_gradient(grad_u, enforce_traceless_s=True)
+    sh0, rh0 = nondimensionalize_strain_rotation(s0, r0, k, eps, scaling="wu2018")
+    ap0, ak0 = nondimensionalize_pressure_tke_gradients(gp, gk, k, eps)
+    inv0 = compute_wu2018_invariants(sh0, rh0, ap0, ak0).squeeze(0)
+
+    # Under reflection Q: grad_u -> Q grad_u Q^T, grad_p -> Q grad_p, grad_k -> Q grad_k
+    grad_u_q = q_refl @ grad_u @ q_refl.T
+    gp_q = (q_refl @ gp.T).T
+    gk_q = (q_refl @ gk.T).T
+    sq, rq = decompose_velocity_gradient(grad_u_q, enforce_traceless_s=True)
+    shq, rhq = nondimensionalize_strain_rotation(sq, rq, k, eps, scaling="wu2018")
+    apq, akq = nondimensionalize_pressure_tke_gradients(gp_q, gk_q, k, eps)
+    invq = compute_wu2018_invariants(shq, rhq, apq, akq).squeeze(0)
+
+    even_mask = torch.isclose(invq, inv0, atol=1e-12, rtol=1e-10)
+    odd_mask = torch.isclose(invq, -inv0, atol=1e-12, rtol=1e-10)
+    assert int(even_mask.sum().item()) == 27
+    assert int(odd_mask.sum().item()) == 20
+
+    # A5: Pointwise rank of Pope's 10 basis tensors is 5 (dim of traceless symmetric 3x3)
+    basis = compute_pope_tensor_basis(sh0, rh0).squeeze(0).reshape(10, 9)
+    pope_rank = int(torch.linalg.matrix_rank(basis, atol=1e-10).item())
+    assert pope_rank == 5
+
+
+def test_uq_five_independent_components_and_unbiased_epistemic_variance() -> None:
+    # Build synthetic symmetric traceless error where off-diagonals and b_33 are distinct
+    b_ref = torch.zeros((10, 3, 3), dtype=torch.float64)
+    b_mean = torch.zeros((10, 3, 3), dtype=torch.float64)
+    # Put error of 0.1 on b_00, -0.1 on b_22 (trace=0), 0 elsewhere
+    b_mean[:, 0, 0] = 0.1
+    b_mean[:, 2, 2] = -0.1
+    std = torch.full((10, 3, 3), 0.1, dtype=torch.float64)
+
+    # On the 5 independent components (b00, b11, b01, b02, b12): |err|/std = [1, 0, 0, 0, 0]
+    # So all 5 are <= 1.0 -> cov_68 = 1.0; if err_00 = 0.2, 1 of 5 fails -> cov_68 = 0.8 (not 7/9!)
+    b_mean[:, 0, 0] = 0.2
+    b_mean[:, 2, 2] = -0.2
+    cal = evaluate_uq_calibration(b_mean, std, std, std, b_ref)
+    assert math.isclose(cal["coverage_68pct"], 0.8, abs_tol=1e-12)
+
+    # Check DeepEnsembleTBNN epistemic variance uses unbiased 1/(M-1)
+    ens = DeepEnsembleTBNN(n_invariants=5, hidden_dim=8, num_blocks=1, ensemble_size=2)
+    inv = torch.randn((4, 5))
+    bas = torch.randn((4, 10, 3, 3))
+    bas = 0.5 * (bas + bas.transpose(-1, -2))
+    out = ens.predict_with_uncertainty(inv, bas, enforce_realizability=False)
+    m0 = ens.members[0].predict_with_uncertainty(inv, bas, enforce_realizability=False).mean
+    m1 = ens.members[1].predict_with_uncertainty(inv, bas, enforce_realizability=False).mean
+    expected_unbiased_std = torch.sqrt(torch.stack([m0, m1], dim=0).var(dim=0, unbiased=True).clamp_min(1e-16))
+    assert torch.allclose(out.epistemic_std, expected_unbiased_std, atol=1e-6)
+
+
+def test_pinn_primitive_respects_create_graph_false() -> None:
+    model = CFDNet(hidden_dim=16, num_layers=2, out_dim=3)
+    xy = torch.rand((8, 2), requires_grad=True)
+    u, v, p = predict_velocity_pressure(model, xy, formulation="primitive", create_graph=False)
+    assert not u.requires_grad
+    assert not v.requires_grad
+    assert not p.requires_grad

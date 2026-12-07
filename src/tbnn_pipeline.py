@@ -25,12 +25,27 @@ from src.data.turbulence_dataset import (
     load_npz_case,
     prepare_tbnn_features,
 )
-from src.models.tbnn import BaseTBNN, BoussinesqBaseline
+from src.models.tbnn import BaseTBNN
 from src.models.tbnn_uq import DeepEnsembleTBNN, HeteroscedasticTBNN
+from src.physics.turbulence.kinematics import (
+    compute_boussinesq_anisotropy,
+    decompose_velocity_gradient,
+    effective_eddy_viscosity_from_g1,
+    nondimensionalize_strain_rotation,
+)
+from src.physics.turbulence.pope_basis import (
+    compute_pope_invariants,
+    compute_pope_tensor_basis,
+    normalize_invariants,
+)
 from src.physics.turbulence.realizability import (
     project_realizable,
     realizability_penalty_loss,
     realizability_violation_rate,
+)
+from src.physics.turbulence.wu2018_invariants import (
+    compute_wu2018_invariants,
+    nondimensionalize_pressure_tke_gradients,
 )
 from src.solvers.duct_secondary_rans import evaluate_aposteriori_duct_flow
 from src.tbnn_config import (
@@ -104,6 +119,90 @@ def build_tbnn_model(cfg: TBNNExperimentConfig) -> BaseTBNN:
     return model_cls(n_invariants=m.n_invariants, n_basis=m.n_basis)
 
 
+def _make_coupled_duct_closure(
+    model: BaseTBNN,
+    cfg: TBNNExperimentConfig,
+    feature_stats: dict[str, Any],
+    base_grad_u: torch.Tensor,
+    k_f64: torch.Tensor,
+    eps_f64: torch.Tensor,
+    grad_p_f64: torch.Tensor | None,
+    grad_k_f64: torch.Tensor | None,
+    base_u_mean: torch.Tensor | None,
+    dy: float,
+    dz: float,
+    ny: int,
+    nz: int,
+    device: torch.device,
+    dtype: torch.dtype,
+):
+    """Build a two-way coupled closure callback re-evaluating TBNN on evolving (V, W)."""
+    inv_mean_f64 = torch.tensor(feature_stats["mean"], dtype=torch.float64)
+    inv_std_f64 = torch.tensor(feature_stats["std"], dtype=torch.float64).clamp_min(1e-6)
+
+    def _coupled_closure(
+        v_vel: torch.Tensor,
+        w_vel: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        v_cpu = v_vel.detach().cpu().double()
+        w_cpu = w_vel.detach().cpu().double()
+        gu = base_grad_u.clone()
+        gu[1:-1, :, 1, 1] = (v_cpu[2:, :] - v_cpu[:-2, :]) / (2.0 * dy)
+        gu[:, 1:-1, 1, 2] = (v_cpu[:, 2:] - v_cpu[:, :-2]) / (2.0 * dz)
+        gu[1:-1, :, 2, 1] = (w_cpu[2:, :] - w_cpu[:-2, :]) / (2.0 * dy)
+        gu[:, 1:-1, 2, 2] = (w_cpu[:, 2:] - w_cpu[:, :-2]) / (2.0 * dz)
+        gu_flat = gu.reshape(-1, 3, 3)
+
+        s_t, r_t = decompose_velocity_gradient(gu_flat, enforce_traceless_s=True)
+        s_hat, r_hat = nondimensionalize_strain_rotation(
+            s_t,
+            r_t,
+            k_f64,
+            eps_f64,
+            scaling=cfg.features.scaling,
+            max_norm=cfg.features.max_norm,
+        )
+        if cfg.features.invariant_set == "pope5":
+            raw_inv = compute_pope_invariants(s_hat, r_hat)
+        else:
+            assert grad_p_f64 is not None and grad_k_f64 is not None
+            u_m: torch.Tensor | None = None
+            if base_u_mean is not None:
+                u_upd = base_u_mean.clone()
+                u_upd[:, :, 1] = v_cpu
+                u_upd[:, :, 2] = w_cpu
+                u_m = u_upd.reshape(-1, 3)
+            a_p, a_k = nondimensionalize_pressure_tke_gradients(
+                grad_p_f64, grad_k_f64, k_f64, eps_f64, u_mean=u_m, grad_u=gu_flat
+            )
+            raw_inv = compute_wu2018_invariants(s_hat, r_hat, a_p, a_k)
+        inv_s = normalize_invariants(raw_inv, mode=cfg.features.invariant_norm)
+        if cfg.features.standardize:
+            inv_s = (inv_s - inv_mean_f64) / inv_std_f64
+        bas_u = compute_pope_tensor_basis(s_hat, r_hat)
+        with torch.no_grad():
+            bl, bn, c = model.predict_decomposed(
+                inv_s.to(device=device, dtype=dtype),
+                bas_u.to(device=device, dtype=dtype),
+            )
+            bt = (bl + bn).cpu().double()
+            if cfg.training.enforce_realizability_eval:
+                bt = project_realizable(bt)
+            bl_d = bl.cpu().double()
+            bp = (bt - bl_d).reshape(ny, nz, 3, 3)
+            nt = effective_eddy_viscosity_from_g1(
+                c[:, 0].cpu().double(),
+                gu_flat,
+                k_f64,
+                eps_f64,
+                scaling=cfg.features.scaling,
+                max_norm=cfg.features.max_norm,
+            ).reshape(ny, nz)
+        return bp, nt
+
+    return _coupled_closure
+
+
 def _is_uq_model(model: BaseTBNN) -> bool:
     return isinstance(model, (HeteroscedasticTBNN, DeepEnsembleTBNN))
 
@@ -113,18 +212,22 @@ def _load_split_cases(
 ) -> tuple[list[TurbulenceCase], list[TurbulenceCase], list[TurbulenceCase]]:
     ds = cfg.dataset
     if ds.source == "synthetic_duct":
+        if not ds.val_reynolds:
+            raise ValueError(
+                "dataset.val_reynolds must be non-empty to prevent test-set leakage into "
+                "early stopping / checkpoint selection."
+            )
         train_cases = [
             generate_synthetic_square_duct_case(
                 re, grid_size=ds.synthetic_grid_size, seed=cfg.seed
             )
             for re in ds.train_reynolds
         ]
-        val_re_list = ds.val_reynolds if ds.val_reynolds else ds.test_reynolds
         val_cases = [
             generate_synthetic_square_duct_case(
                 re, grid_size=ds.synthetic_grid_size, seed=cfg.seed + 17
             )
-            for re in val_re_list
+            for re in ds.val_reynolds
         ]
         test_cases = [
             generate_synthetic_square_duct_case(
@@ -134,9 +237,13 @@ def _load_split_cases(
         ]
         return train_cases, val_cases, test_cases
 
+    if not ds.val_files:
+        raise ValueError(
+            "dataset.val_files must be non-empty to prevent test-set leakage into "
+            "early stopping / checkpoint selection."
+        )
     train_cases = [load_npz_case(p, openfoam_grad=ds.openfoam_grad) for p in ds.train_files]
-    val_files = ds.val_files if ds.val_files else ds.test_files
-    val_cases = [load_npz_case(p, openfoam_grad=ds.openfoam_grad) for p in val_files]
+    val_cases = [load_npz_case(p, openfoam_grad=ds.openfoam_grad) for p in ds.val_files]
     test_cases = [load_npz_case(p, openfoam_grad=ds.openfoam_grad) for p in ds.test_files]
     return train_cases, val_cases, test_cases
 
@@ -256,12 +363,6 @@ def evaluate_tbnn_cases(
     fig_dir = run_dir / "figures"
     fig_dir.mkdir(parents=True, exist_ok=True)
 
-    boussinesq = BoussinesqBaseline(
-        c_mu=cfg.model.c_mu,
-        n_invariants=cfg.model.n_invariants,
-        n_basis=cfg.model.n_basis,
-    ).to(device=device, dtype=dtype)
-
     uq_enabled = _is_uq_model(model)
     case_reports: dict[str, Any] = {}
     all_pred_raw, all_pred_eval, all_ref, all_bous = [], [], [], []
@@ -295,7 +396,13 @@ def evaluate_tbnn_cases(
             b_pred_eval = b_pred_raw
             eval_out = raw_out
 
-        b_bous = _predict_dataset(boussinesq, ds, device=device)["b_pred"]
+        # Exact physical k-epsilon Boussinesq baseline (independent of wu2018/ling2016 scaling)
+        grad_u_f64 = torch.tensor(case.grad_u, dtype=torch.float64)
+        k_f64 = torch.tensor(case.k, dtype=torch.float64)
+        eps_f64 = torch.tensor(case.epsilon, dtype=torch.float64)
+        b_bous = compute_boussinesq_anisotropy(
+            grad_u_f64, k_f64, eps_f64, c_mu=cfg.model.c_mu
+        ).to(dtype=b_ref.dtype)
 
         report = evaluate_anisotropy_predictions(
             b_pred=b_pred_eval,
@@ -360,6 +467,59 @@ def evaluate_tbnn_cases(
                         if case.nu is not None and case.nu > 0
                         else (2.0 / max(case.reynolds, 100.0))
                     )
+                    # Decompose TBNN into Wu (2018) implicit nu_t_eff and explicit b_perp
+                    with torch.no_grad():
+                        inv_all = ds.tensors[0].to(device=device, dtype=dtype)
+                        bas_all = ds.tensors[1].to(device=device, dtype=dtype)
+                        b_lin_all, _, coeffs_all = model.predict_decomposed(inv_all, bas_all)
+                        b_lin_cpu = b_lin_all.cpu()
+                        g1_cpu = coeffs_all[:, 0].cpu().double()
+                    b_perp_pred = (b_pred_eval - b_lin_cpu).numpy().reshape(ny, nz, 3, 3)
+                    nu_t_pred = (
+                        effective_eddy_viscosity_from_g1(
+                            g1_cpu,
+                            grad_u_f64,
+                            k_f64,
+                            eps_f64,
+                            scaling=cfg.features.scaling,
+                            max_norm=cfg.features.max_norm,
+                        )
+                        .numpy()
+                        .reshape(ny, nz)
+                    )
+
+                    coupled_closure = _make_coupled_duct_closure(
+                        model=model,
+                        cfg=cfg,
+                        feature_stats=feature_stats,
+                        base_grad_u=grad_u_f64.reshape(ny, nz, 3, 3).clone(),
+                        k_f64=k_f64,
+                        eps_f64=eps_f64,
+                        grad_p_f64=(
+                            torch.tensor(case.grad_p, dtype=torch.float64)
+                            if case.grad_p is not None
+                            else None
+                        ),
+                        grad_k_f64=(
+                            torch.tensor(case.grad_k, dtype=torch.float64)
+                            if case.grad_k is not None
+                            else None
+                        ),
+                        base_u_mean=(
+                            torch.tensor(case.u_mean, dtype=torch.float64)
+                            .reshape(ny, nz, 3)
+                            .clone()
+                            if case.u_mean is not None
+                            else None
+                        ),
+                        dy=dy,
+                        dz=dz,
+                        ny=ny,
+                        nz=nz,
+                        device=device,
+                        dtype=dtype,
+                    )
+
                     ap_metrics, ap_solutions = evaluate_aposteriori_duct_flow(
                         b_pred_grid=b_pred_eval.numpy().reshape(ny, nz, 3, 3),
                         b_ref_grid=b_ref.numpy().reshape(ny, nz, 3, 3),
@@ -372,6 +532,9 @@ def evaluate_tbnn_cases(
                         c_mu=cfg.model.c_mu,
                         max_iter=cfg.training.aposteriori_max_iter,
                         device=device,
+                        b_nonlinear_pred_grid=b_perp_pred,
+                        nu_t_pred_grid=nu_t_pred,
+                        closure_fn=coupled_closure,
                     )
                     report["aposteriori_secondary_flow"] = ap_metrics
                     plot_aposteriori_secondary_flow(
