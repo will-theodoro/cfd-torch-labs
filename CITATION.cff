@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+title: "CFD Torch Labs: Scientific Machine Learning for Navier-Stokes PINNs and Equivariant TBNN Turbulence Closures"
+message: "If you use this software, benchmarks, or educational documentation in your research, please cite it as below."
+type: software
+authors:
+  - family-names: "Teodoro Silva"
+    given-names: "Wiliam"
+repository-code: "https://github.com/will-theodoro/cfd-torch-labs"
+url: "https://will-theodoro.github.io/cfd-torch-labs/"
+license: MIT
+version: "0.1.0"
+date-released: "2026-12-06"
+keywords:
+  - computational-fluid-dynamics
+  - physics-informed-neural-networks
+  - tensor-basis-neural-network
+  - turbulence-modeling
+  - scientific-machine-learning
+  - pytorch
+  - openfoam
+  - uncertainty-quantification
