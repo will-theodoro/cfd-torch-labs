@@ -1,7 +1,9 @@
 """3D RANS turbulence kinematics, Pope (1975) tensor basis, and realizability."""
 
 from src.physics.turbulence.kinematics import (
+    compute_boussinesq_anisotropy,
     decompose_velocity_gradient,
+    effective_eddy_viscosity_from_g1,
     from_openfoam_grad,
     nondimensionalize_strain_rotation,
 )
@@ -34,10 +36,12 @@ __all__ = [
     "anisotropy_from_reynolds_stress",
     "barycentric_coordinates",
     "barycentric_triangle_xy",
+    "compute_boussinesq_anisotropy",
     "compute_pope_invariants",
     "compute_pope_tensor_basis",
     "compute_wu2018_invariants",
     "decompose_velocity_gradient",
+    "effective_eddy_viscosity_from_g1",
     "from_openfoam_grad",
     "is_realizable",
     "nondimensionalize_pressure_tke_gradients",

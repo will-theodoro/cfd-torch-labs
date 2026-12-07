@@ -84,7 +84,15 @@ class BaseTBNN(nn.Module):
 
 @MODEL_REGISTRY.register("boussinesq")
 class BoussinesqBaseline(BaseTBNN):
-    """Linear eddy-viscosity baseline: b_ij = -C_mu * S_hat_ij (g^(1) = -C_mu, others 0)."""
+    """Linear eddy-viscosity baseline in Ling (2016) scaling: b_ij = -C_mu * S_hat_ij.
+
+    Note:
+        This constant-coefficient form ``g^(1) = -C_mu`` matches exact physical k-epsilon
+        Boussinesq ``b = -C_mu * (k/eps) * S`` ONLY when ``T^(1) = S_hat = (k/eps) * S``
+        (``scaling="ling2016"`` without norm capping). For ``scaling="wu2018"`` (where
+        ``S_hat = S / (||S||_F + eps/k)``), use ``compute_boussinesq_anisotropy`` from
+        ``src.physics.turbulence.kinematics`` to evaluate exact physical Boussinesq.
+    """
 
     def __init__(self, c_mu: float = 0.09, n_invariants: int = 5, n_basis: int = 10) -> None:
         super().__init__(n_invariants=n_invariants, n_basis=n_basis)

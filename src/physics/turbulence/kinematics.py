@@ -96,3 +96,61 @@ def nondimensionalize_strain_rotation(
         return s_hat, r_hat
 
     raise ValueError(f"Unknown scaling {scaling!r}. Expected 'ling2016' or 'wu2018'.")
+
+
+def compute_boussinesq_anisotropy(
+    grad_u: torch.Tensor,
+    k: torch.Tensor,
+    epsilon: torch.Tensor,
+    c_mu: float = 0.09,
+    eps_floor: float = 1.0e-12,
+) -> torch.Tensor:
+    """Compute the exact linear k-epsilon Boussinesq anisotropy tensor b_ij = -C_mu * (k/eps) * S_ij.
+
+    Always uses the true physical strain-rate tensor S (traceless symmetric part of grad_u) and
+    turbulent time scale tau_t = k / epsilon, independent of feature-nondimensionalization mode
+    (``ling2016`` vs ``wu2018``) and without artificial norm capping.
+    """
+    s_tensor, _ = decompose_velocity_gradient(grad_u, enforce_traceless_s=True)
+    k_val = k.reshape(s_tensor.shape[:-2] + (1, 1)).clamp_min(eps_floor)
+    eps_val = epsilon.reshape(s_tensor.shape[:-2] + (1, 1)).clamp_min(eps_floor)
+    return -float(c_mu) * (k_val / eps_val) * s_tensor
+
+
+def effective_eddy_viscosity_from_g1(
+    g1: torch.Tensor,
+    grad_u: torch.Tensor,
+    k: torch.Tensor,
+    epsilon: torch.Tensor,
+    scaling: str = "ling2016",
+    max_norm: float | None = None,
+    eps_floor: float = 1.0e-12,
+) -> torch.Tensor:
+    """Recover the exact effective eddy viscosity nu_t^eff from linear basis coefficient g^(1).
+
+    Since b^lin_ij = g^(1) * S_hat_ij = -(nu_t^eff / k) * S_ij:
+      - ``"ling2016"``: S_hat = alpha * (k / eps) * S  =>  nu_t^eff = max(-g^(1), 0) * alpha * k^2 / eps
+      - ``"wu2018"``:   S_hat = S / (||S||_F + eps/k) =>  nu_t^eff = max(-g^(1), 0) * k / (||S||_F + eps/k)
+    where alpha = min(1, max_norm / ||(k/eps) S||_F) when max_norm is set.
+    """
+    s_tensor, _ = decompose_velocity_gradient(grad_u, enforce_traceless_s=True)
+    k_val = k.reshape(g1.shape).clamp_min(eps_floor)
+    eps_val = epsilon.reshape(g1.shape).clamp_min(eps_floor)
+    pos_neg_g1 = torch.clamp(-g1, min=0.0)
+
+    if scaling == "ling2016":
+        tau_t = k_val / eps_val
+        if max_norm is not None:
+            s_hat_norm = (
+                tau_t * torch.linalg.matrix_norm(s_tensor, ord="fro").reshape(g1.shape)
+            ).clamp_min(eps_floor)
+            cap = torch.clamp(float(max_norm) / s_hat_norm, max=1.0)
+            return pos_neg_g1 * cap * k_val * tau_t
+        return pos_neg_g1 * k_val * tau_t
+
+    if scaling == "wu2018":
+        s_norm = torch.linalg.matrix_norm(s_tensor, ord="fro").reshape(g1.shape)
+        denom = (s_norm + eps_val / k_val).clamp_min(eps_floor)
+        return pos_neg_g1 * k_val / denom
+
+    raise ValueError(f"Unknown scaling {scaling!r}. Expected 'ling2016' or 'wu2018'.")

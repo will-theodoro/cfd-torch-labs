@@ -66,10 +66,10 @@ class OpenFOAMTBNNWrapper(nn.Module):
         self.expect_openfoam_grad = expect_openfoam_grad
         self.enforce_realizability = enforce_realizability
 
-        self.register_buffer("inv_mean", torch.tensor(feature_stats["mean"], dtype=torch.float32))
+        self.register_buffer("inv_mean", torch.tensor(feature_stats["mean"], dtype=torch.float64))
         self.register_buffer(
             "inv_std",
-            torch.tensor(feature_stats["std"], dtype=torch.float32).clamp_min(1e-6),
+            torch.tensor(feature_stats["std"], dtype=torch.float64).clamp_min(1e-6),
         )
 
     def _compute_outputs(
@@ -79,19 +79,28 @@ class OpenFOAMTBNNWrapper(nn.Module):
         epsilon: torch.Tensor,
         grad_p: torch.Tensor | None = None,
         grad_k: torch.Tensor | None = None,
+        u_mean: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        g_u = from_openfoam_grad(grad_u) if self.expect_openfoam_grad else grad_u
+        out_dtype = grad_u.dtype
+        g_u_in = grad_u.to(torch.float64)
+        k_in = k.to(torch.float64)
+        eps_in = epsilon.to(torch.float64)
+
+        g_u = from_openfoam_grad(g_u_in) if self.expect_openfoam_grad else g_u_in
         s_t, r_t = decompose_velocity_gradient(g_u, enforce_traceless_s=True)
         s_hat, r_hat = nondimensionalize_strain_rotation(
-            s_t, r_t, k, epsilon, scaling=self.scaling, max_norm=self.max_norm
+            s_t, r_t, k_in, eps_in, scaling=self.scaling, max_norm=self.max_norm
         )
 
         if self.invariant_set == "pope5":
             raw_inv = compute_pope_invariants(s_hat, r_hat)
         else:
             assert grad_p is not None and grad_k is not None
+            gp_in = grad_p.to(torch.float64)
+            gk_in = grad_k.to(torch.float64)
+            u_in = u_mean.to(torch.float64) if u_mean is not None else None
             a_p, a_k = nondimensionalize_pressure_tke_gradients(
-                grad_p, grad_k, k, epsilon, u_mean=None, grad_u=g_u
+                gp_in, gk_in, k_in, eps_in, u_mean=u_in, grad_u=g_u
             )
             raw_inv = compute_wu2018_invariants(s_hat, r_hat, a_p, a_k)
 
@@ -100,11 +109,14 @@ class OpenFOAMTBNNWrapper(nn.Module):
             inv_scaled = (inv_scaled - self.inv_mean) / self.inv_std
 
         basis = compute_pope_tensor_basis(s_hat, r_hat)
-        b_lin, b_nonlin, _ = self.model.predict_decomposed(inv_scaled, basis)
+        model_dtype = next(self.model.parameters()).dtype if list(self.model.parameters()) else out_dtype
+        b_lin, b_nonlin, _ = self.model.predict_decomposed(
+            inv_scaled.to(model_dtype), basis.to(model_dtype)
+        )
         b_total = b_lin + b_nonlin
         if self.enforce_realizability:
             b_total = project_realizable(b_total)
-        return b_total, b_lin, b_nonlin
+        return b_total.to(out_dtype), b_lin.to(out_dtype), b_nonlin.to(out_dtype)
 
     def forward(
         self,
@@ -113,8 +125,11 @@ class OpenFOAMTBNNWrapper(nn.Module):
         epsilon: torch.Tensor,
         grad_p: torch.Tensor | None = None,
         grad_k: torch.Tensor | None = None,
+        u_mean: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        return self._compute_outputs(grad_u, k, epsilon, grad_p=grad_p, grad_k=grad_k)
+        return self._compute_outputs(
+            grad_u, k, epsilon, grad_p=grad_p, grad_k=grad_k, u_mean=u_mean
+        )
 
 
 def export_tbnn_checkpoint(
@@ -131,7 +146,8 @@ def export_tbnn_checkpoint(
     cfg = tbnn_config_from_dict(payload["config"])
     feature_stats = payload["feature_stats"]
 
-    model = build_tbnn_model(cfg).to(device="cpu", dtype=torch.float32)
+    export_dtype = torch.float64 if cfg.training.dtype == "float64" else torch.float32
+    model = build_tbnn_model(cfg).to(device="cpu", dtype=export_dtype)
     model.load_state_dict(payload["model_state_dict"])
     model.eval()
 
@@ -149,16 +165,17 @@ def export_tbnn_checkpoint(
 
     # Trace on dummy batch for TorchScript LibTorch deployment
     dummy_n = 8
-    dummy_grad_u = torch.randn((dummy_n, 3, 3), dtype=torch.float32)
-    dummy_k = torch.full((dummy_n,), 0.05, dtype=torch.float32)
-    dummy_eps = torch.full((dummy_n,), 0.02, dtype=torch.float32)
+    dummy_grad_u = torch.randn((dummy_n, 3, 3), dtype=export_dtype)
+    dummy_k = torch.full((dummy_n,), 0.05, dtype=export_dtype)
+    dummy_eps = torch.full((dummy_n,), 0.02, dtype=export_dtype)
 
     if cfg.features.invariant_set == "pope5":
         example_inputs: tuple[torch.Tensor, ...] = (dummy_grad_u, dummy_k, dummy_eps)
     else:
-        dummy_gp = torch.randn((dummy_n, 3), dtype=torch.float32)
-        dummy_gk = torch.randn((dummy_n, 3), dtype=torch.float32)
-        example_inputs = (dummy_grad_u, dummy_k, dummy_eps, dummy_gp, dummy_gk)
+        dummy_gp = torch.randn((dummy_n, 3), dtype=export_dtype)
+        dummy_gk = torch.randn((dummy_n, 3), dtype=export_dtype)
+        dummy_u_mean = torch.randn((dummy_n, 3), dtype=export_dtype)
+        example_inputs = (dummy_grad_u, dummy_k, dummy_eps, dummy_gp, dummy_gk, dummy_u_mean)
 
     traced = torch.jit.trace(wrapper, example_inputs)
     ts_path = out_dir / "tbnn_openfoam.pt"

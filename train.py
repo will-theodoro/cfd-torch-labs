@@ -230,16 +230,17 @@ def train(
 
             optimizer.zero_grad(set_to_none=True)
             loss, terms = compute_total_loss(model, xy_col, xy_bc, uv_bc, p_ref_pt, cfg)
+            # Snapshot weights BEFORE optimizer.step() so best_state matches terms["total"] exactly
+            if terms["total"] < best_loss:
+                best_loss = terms["total"]
+                best_state = copy.deepcopy(model.state_dict())
+
             loss.backward()
             if adam_cfg.grad_clip is not None:
                 torch.nn.utils.clip_grad_norm_(model.parameters(), adam_cfg.grad_clip)
             optimizer.step()
             if scheduler is not None:
                 scheduler.step()
-
-            if terms["total"] < best_loss:
-                best_loss = terms["total"]
-                best_state = copy.deepcopy(model.state_dict())
 
             if epoch == 1 or epoch % log_every == 0 or epoch == adam_cfg.epochs:
                 lr_now = optimizer.param_groups[0]["lr"]
