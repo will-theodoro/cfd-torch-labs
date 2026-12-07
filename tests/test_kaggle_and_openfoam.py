@@ -20,6 +20,7 @@ from scripts.download_kaggle_dataset import (
     main as download_main,
 )
 from scripts.export_tbnn_openfoam import export_tbnn_checkpoint
+from scripts.predict_openfoam_case import predict_openfoam_time_dir
 from src.data.turbulence_dataset import generate_synthetic_square_duct_case
 from src.io.openfoam import (
     load_openfoam_time_directory,
@@ -198,3 +199,30 @@ def test_export_tbnn_openfoam_torchscript_and_json_parity(
     assert b_lin.shape == (16, 3, 3)
     assert b_nonlin.shape == (16, 3, 3)
     assert torch.isfinite(b_tot).all()
+
+    # Also test end-to-end OpenFOAM ASCII time directory inference CLI (pope5)
+    if invariant_set == "pope5":
+        tdir = tmp_path / "of_case" / "1000"
+        tdir.mkdir(parents=True)
+        tensor_lines = ["internalField nonuniform List<tensor>\n16\n(\n"]
+        for m in grad_of.numpy():
+            tensor_lines.append("(" + " ".join(f"{v:.8e}" for v in m.ravel()) + ")\n")
+        tensor_lines.append(")\n;\n")
+        (tdir / "gradU").write_text("".join(tensor_lines), encoding="utf-8")
+        write_openfoam_scalar_field(case.k[:16], tdir / "k", object_name="k")
+        write_openfoam_scalar_field(case.epsilon[:16], tdir / "epsilon", object_name="epsilon")
+
+        res = predict_openfoam_time_dir(
+            run_dir / "checkpoints" / "best.pt",
+            time_dir=tdir,
+            device_str="cpu",
+        )
+        assert res["n_cells"] == 16
+        assert res["final_realizability_violation_rate"] == 0.0
+        b_written = read_openfoam_internal_field(tdir / "b_tbnn")
+        r_written = read_openfoam_internal_field(tdir / "R_tbnn")
+        nut_written = read_openfoam_internal_field(tdir / "nut_tbnn")
+        assert b_written.shape == (16, 3, 3)
+        assert r_written.shape == (16, 3, 3)
+        assert nut_written.shape == (16,)
+        assert np.all(nut_written >= 0.0)

@@ -47,7 +47,7 @@ $$R_{ij} = -\frac{1}{2}\epsilon_{ijk}\omega_k.$$
 
 Dois resultados úteis seguem daqui. Primeiro, $R_{ij} R_{ij} = \frac{1}{2}|\boldsymbol{\omega}|^2$ (pois $\epsilon_{ijk}\epsilon_{ijl} = 2\delta_{kl}$), e como $R$ é antissimétrico, $\operatorname{tr}(R^2) = R_{ij} R_{ji} = -R_{ij} R_{ij} = -\frac{1}{2}|\boldsymbol{\omega}|^2 \le 0$. Segundo, $\operatorname{tr}(S^2) = S_{ij} S_{ij} \ge 0$. Esses dois sinais explicam por que os invariantes do TBNN têm sinal definido.
 
-> **Convenção do projeto.** Em todo o código (`gradU[i][j]`) e nos dados da Kaggle, $\text{gradU}_{ij} = \partial_j U_i$, a convenção de Pope e Ling. O `fvc::grad` do OpenFOAM devolve $\partial_i U_j$ (transposto), por isso o `tbnnFoam` faz a transposição antes de chamar o núcleo C.
+> **Convenção do projeto.** Em todo o código (`grad_u[..., i, j]`) e nos dados da Kaggle, $\text{gradU}_{ij} = \partial_j U_i$, a convenção de Pope e Ling. O `fvc::grad` do OpenFOAM devolve $\partial_i U_j$ (transposto), por isso `from_openfoam_grad` e `src/io/openfoam.py` realizam a transposição explicitamente.
 
 ## Conservação de massa e de quantidade de movimento
 
@@ -239,7 +239,7 @@ $$\bar{U}_j \partial_j k = \underbrace{-\overline{u'_i u'_j}\,\partial_j \bar{U}
 * O termo de transporte reúne o transporte turbulento, a difusão por pressão e a difusão viscosa.
 * $\tilde{\varepsilon}$ é a dissipação (pseudo-dissipação, §4.4).
 
-A produção $P_k$ é importante para o projeto: se um modelo (como o TBNN acoplado) impõe uma anisotropia $a_{ij}$, a produção correspondente é $P = -a_{ij}\partial_j \bar{U}_i$, e é isso que o modelo `tbnnLaunderSharmaKE` do CFDPython-BR soma às equações de $k$ e de $\varepsilon$ para manter consistência.
+A produção $P_k$ é importante para o acoplamento *a posteriori*: quando um fechamento TBNN impõe uma anisotropia $a_{ij} = 2k b_{ij}$, a produção consistente correspondente é $P_k = -a_{ij}\partial_j \bar{U}_i$, que deve ser somada às equações de $k$ e $\varepsilon/\omega$ no acoplamento C++ em `cfd-openfoam-tbnn`.
 
 ## A parede: tensão, unidades de parede e lei logarítmica
 
@@ -432,7 +432,7 @@ Integrando numa célula de volume $V$ e usando o teorema da divergência,
 
 $$\frac{\mathrm{d}}{\mathrm{d}t}\int_V \phi\,\mathrm{d}V + \sum_f (U_j \phi - \Gamma \partial_j \phi)_f\, n_j A_f = \int_V s\,\mathrm{d}V.$$
 
-A soma é sobre as faces $f$ da célula (área $A_f$, normal $\mathbf{n}$). A conservação é exata por construção: o fluxo que sai de uma célula entra na vizinha. O trabalho do esquema numérico é interpolar valores e gradientes nas faces. O acoplamento entre pressão e velocidade é feito por algoritmos como o **SIMPLE** (prediz a velocidade com a pressão do passo anterior, corrige a pressão para impor $\partial_i U_i = 0$ e repete com sub-relaxação). O projeto usa o OpenFOAM-11 da Foundation portado para o macOS (`~/OFBuild`).
+A soma é sobre as faces $f$ da célula (área $A_f$, normal $\mathbf{n}$). A conservação é exata por construção: o fluxo que sai de uma célula entra na vizinha. O trabalho do esquema numérico é interpolar valores e gradientes nas faces. O acoplamento entre pressão e velocidade é feito por algoritmos como o **SIMPLE** (prediz a velocidade com a pressão do passo anterior, corrige a pressão para impor $\partial_i U_i = 0$ e repete com sub-relaxação). No ecossistema do projeto, a ponte Python de leitura/escrita de campos OpenFOAM e exportação TorchScript/JSON fica em `cfd-torch-labs` (`src/io/openfoam.py`, `scripts/predict_openfoam_case.py` e `scripts/export_tbnn_openfoam.py`), enquanto o solver/plugin C++ em OpenFOAM vive no repositório dedicado `cfd-openfoam-tbnn`.
 
 ### 10.3 Avaliação a priori e a posteriori
 
@@ -443,8 +443,8 @@ A soma é sobre as faces $f$ da célula (área $A_f$, normal $\mathbf{n}$). A co
 
 | Grandeza | Definição | Como obter | Onde está |
 | :--- | :--- | :--- | :--- |
-| $\partial_j U_i$ | gradiente de velocidade | `grad_u` $(N, 3, 3)$, convenção $\partial_j U_i$; no OpenFOAM, `fvc::grad(U)` transposto | dataset Kaggle / `tbnnFoam` |
-| $S_{ij}, R_{ij}$ | parte simétrica e antissimétrica | $\frac{1}{2}(G \pm G^T)$, depois multiplicados por $k/\varepsilon$ para o TBNN | `tbnn_basis` (C), `basis_numpy` |
+| $\partial_j U_i$ | gradiente de velocidade | `grad_u` $(N, 3, 3)$, convenção $\partial_j U_i$; no OpenFOAM, `fvc::grad(U)` transposto | `scripts/prepare_mcconkey_duct.py` / `src/io/openfoam.py` |
+| $S_{ij}, R_{ij}$ | parte simétrica e antissimétrica | $\frac{1}{2}(G \pm G^T)$, escalados por `ling2016` ($k/\varepsilon$) ou `wu2018` | `src/physics/turbulence/kinematics.py` |
 | $k$ | $\frac{1}{2}\overline{u'_i u'_i}$ | DNS: $\frac{1}{2}\operatorname{tr}$ do tensor de Reynolds; RANS: variável do modelo. `k_ref` (DNS) e `k` (RANS) | dataset |
 | $\varepsilon$ | dissipação | RANS: campo `epsilon`; DNS: do balanço de $k$ (o `REF.csv` não tem coluna de $\varepsilon$) | dataset |
 | $\overline{u'_i u'_j}$ | tensor de Reynolds | DNS/LES: estatística; arquivo `reynolds_stress` | dataset |
@@ -452,8 +452,8 @@ A soma é sobre as faces $f$ da célula (área $A_f$, normal $\mathbf{n}$). A co
 | $\nu_t$ | viscosidade turbulenta | $C_\mu k^2/\varepsilon$, ou o campo `nut` | dataset |
 | $\tau_w, u_\tau$ | atrito na parede | gradiente de $\bar{U}$ na parede, ou balanço de forças (§3.3) | **não calculado neste projeto** |
 | $y^+$ | distância em unidades de parede | $y u_\tau/\nu$; o `REF.csv` original da Kaggle tem a coluna `REF_yplus` (não copiada para `processed/`) | **não verificado** |
-| $\lambda_\alpha(b)$ | autovalores de $b$ | forma fechada (Smith) em C | `tbnn_eigvals_sym` |
-| $C_{1c}, C_{2c}, C_{3c}$ | coordenadas baricêntricas | §8.3 | usado no `data-master-will` |
+| $\lambda_\alpha(b)$ | autovalores de $b$ | `torch.linalg.eigvalsh` diferenciável (PyTorch) e núcleo Rust previsto em `cfd-kernels-rs` | `src/physics/turbulence/realizability.py` |
+| $C_{1c}, C_{2c}, C_{3c}$ | coordenadas baricêntricas | §8.3 + projeção 2D no triângulo equilátero | `src/physics/turbulence/realizability.py` |
 
 **Conferência numérica** [M]. No caso $Re = 3500$, calculou-se $b$ a partir de `reynolds_stress` e `k_ref` pela definição do §8.1 e comparou-se com `b_ref`: a diferença máxima foi $3{,}5 \times 10^{-3}$ (mediana $5 \times 10^{-6}$), no ponto de menor $k$ ($6 \times 10^{-5}$), um ponto próximo à parede onde a divisão por $k$ amplifica a precisão simples dos arquivos. O traço de $\overline{u'_i u'_j}$ confere com $2k$ a $5 \times 10^{-6}$ em termos relativos. A causa do desvio máximo foi **atribuída** à precisão numérica; não foi investigada.
 
