@@ -44,7 +44,8 @@ Explore the offline KaTeX-rendered **interactive mindmaps** and **step-by-step d
 - **Fluid Mechanics & RANS:** Navier–Stokes, Reynolds decomposition, wall units, anisotropy, and Prandtl's 2nd-kind secondary flow ([EN](https://will-theodoro.github.io/cfd-torch-labs/en/mindmaps/01-mecanica-dos-fluidos.html) · [PT-BR](https://will-theodoro.github.io/cfd-torch-labs/mindmaps/01-mecanica-dos-fluidos.html))
 - **TBNN Architecture & Coupling:** Pope (1975) basis, Ling (2016) invariance, Lumley realizability, barycentric map ([EN](https://will-theodoro.github.io/cfd-torch-labs/en/mindmaps/02-tbnn.html) · [PT-BR](https://will-theodoro.github.io/cfd-torch-labs/mindmaps/02-tbnn.html))
 - **Tensor Mathematics:** Index notation, Cayley–Hamilton reduction, $SO(3)$ equivariance ([EN](https://will-theodoro.github.io/cfd-torch-labs/en/mindmaps/03-matematica.html) · [PT-BR](https://will-theodoro.github.io/cfd-torch-labs/mindmaps/03-matematica.html))
-- **Conceptual Guide:** Complete derivations from continuum mechanics to Reynolds-stress anisotropy ([EN](https://will-theodoro.github.io/cfd-torch-labs/en/conceitos/01-mecanica-dos-fluidos.html) · [PT-BR](https://will-theodoro.github.io/cfd-torch-labs/conceitos/01-mecanica-dos-fluidos.html))
+- **Conceptual Guide 01:** Complete derivations from continuum mechanics to Reynolds-stress anisotropy ([EN](https://will-theodoro.github.io/cfd-torch-labs/en/conceitos/01-mecanica-dos-fluidos.html) · [PT-BR](https://will-theodoro.github.io/cfd-torch-labs/conceitos/01-mecanica-dos-fluidos.html))
+- **Conceptual Guide 02:** TBNN Evolution — Pope (1975) → Wu (2018) 47 invariants, differentiable realizability, Deep Ensemble UQ & *a posteriori* duct RANS ([EN](https://will-theodoro.github.io/cfd-torch-labs/en/conceitos/02-tbnn-evolucao.html) · [PT-BR](https://will-theodoro.github.io/cfd-torch-labs/conceitos/02-tbnn-evolucao.html))
 
 ---
 
@@ -147,6 +148,40 @@ cfd-torch-labs/
 ├── docs/                                     # Bilingual EN/PT-BR KaTeX mindmaps, conceptual guides & showcase figures
 └── run.py                                    # Unified CLI (`--list-methods`, `--method pinn|tbnn`)
 ```
+
+---
+
+## References
+
+The formulations, tensor bases, benchmarks, and probabilistic architectures implemented in this repository build directly on the following foundational works:
+
+### Fluid Mechanics, Turbulence Theory & Tensor Integrity Bases
+- **Kovasznay, L. I. G. (1948).** *Laminar flow behind a two-dimensional grid.* Mathematical Proceedings of the Cambridge Philosophical Society, 44(1), 58–62.
+- **Smith, O. K. (1961).** *Eigenvalues of a symmetric 3 × 3 matrix.* Communications of the ACM, 4(4), 168.
+- **Spencer, A. J. M. (1971).** *Theory of invariants.* In A. C. Eringen (Ed.), *Continuum Physics*, Vol. I (pp. 239–353). Academic Press.
+- **Pope, S. B. (1975).** *A more general effective-viscosity hypothesis.* Journal of Fluid Mechanics, 72(2), 331–340.
+- **Lumley, J. L. (1978).** *Computational modeling of turbulent flows.* Advances in Applied Mechanics, 18, 123–176.
+- **Pope, S. B. (2000).** *Turbulent Flows.* Cambridge University Press.
+- **Banerjee, S., Krahl, R., Durst, F., & Zenger, C. (2007).** *Presentation of anisotropy properties of turbulence, invariants versus eigenvalue approaches.* Journal of Turbulence, 8, N32.
+
+### Data-Driven Turbulence Closures (TBNN) & Uncertainty Quantification
+- **Ling, J., Kurzawski, A., & Templeton, J. (2016).** *Reynolds averaged turbulence modelling using deep neural networks with embedded invariance.* Journal of Fluid Mechanics, 807, 155–166.
+- **Lakshminarayanan, B., Pritzel, A., & Blundell, C. (2017).** *Simple and scalable predictive uncertainty estimation using deep ensembles.* Advances in Neural Information Processing Systems (NeurIPS), 30.
+- **Wu, J.-L., Xiao, H., & Paterson, E. G. (2018).** *Physics-informed machine learning approach for augmenting turbulence models: A comprehensive framework.* Physical Review Fluids, 3(7), 074602.
+- **Geneva, N., & Zabaras, N. (2019).** *Quantifying model form uncertainty in Reynolds-averaged turbulence models with Bayesian deep neural networks.* Journal of Computational Physics, 383, 125–147.
+- **Kaandorp, M. L. A., & Dwight, R. P. (2020).** *Data-driven modelling of the Reynolds stress tensor using random forests with invariance.* Computers & Fluids, 202, 104497.
+- **Seitzer, M., Tavakoli, A., Antic, D., & Martius, G. (2022).** *On the pitfalls of heteroscedastic uncertainty estimation with probabilistic neural networks.* International Conference on Learning Representations (ICLR).
+
+### Benchmarks & DNS/RANS Turbulence Datasets
+- **Ghia, U., Ghia, K. N., & Shin, C. T. (1982).** *High-Re solutions for incompressible flow using the Navier–Stokes equations and a multigrid method.* Journal of Computational Physics, 48(3), 387–411.
+- **Pinelli, A., Uhlmann, M., Sekimoto, A., & Kawahara, G. (2010).** *Reynolds number dependence of mean flow structure in square duct turbulence.* Journal of Fluid Mechanics, 644, 107–122.
+- **Pirozzoli, S., Modesti, D., Orlandi, P., & Grasso, F. (2018).** *Turbulence and secondary motions in square duct flow.* Journal of Fluid Mechanics, 840, 631–655.
+- **McConkey, R., Yee, E., & Lien, F.-S. (2021).** *A curated dataset for data-driven turbulence modelling.* Scientific Data, 8, 255.
+
+### Physics-Informed Neural Networks (PINNs)
+- **Raissi, M., Perdikaris, P., & Karniadakis, G. E. (2019).** *Physics-informed neural networks: A deep learning framework for solving forward and inverse problems involving nonlinear partial differential equations.* Journal of Computational Physics, 378, 686–707.
+- **Tancik, M., Srinivasan, P. P., Mildenhall, B., Fridovich-Keil, S., Raghavan, N., Singhal, U., Ramamoorthi, R., Barron, J. T., & Ng, R. (2020).** *Fourier features let networks learn high frequency functions in low dimensional domains.* Advances in Neural Information Processing Systems (NeurIPS), 33.
+- **Wang, S., Teng, Y., & Perdikaris, P. (2021).** *Understanding and mitigating gradient flow pathologies in physics-informed neural networks.* SIAM Journal on Scientific Computing, 43(5), A3055–A3081.
 
 ---
 

@@ -1,0 +1,132 @@
+# TBNN Evolution: From Pope (1975) to Wu (2018), UQ, and A Posteriori Validation
+> Integrity bases, SO(3) equivariance, 47 invariants, differentiable realizability, uncertainty quantification, and RANS coupling
+
+This guide complements the Fluid Mechanics conceptual guide and details the mathematical and computational formulation implemented in **`cfd-torch-labs`** for data-driven RANS turbulence closure modeling — from the seminal work of Ling, Kurzawski, and Templeton (2016) to modern post-2016 extensions.
+
+## Pope's (1975) representation theorem and SO(3) equivariance
+
+### 1.1 Why not predict $b_{ij}$ directly?
+
+A naive neural network mapping $\nabla \bar{\mathbf{U}} \mapsto b_{ij}$ component by component **violates material frame indifference** (rotational objectivity): rotating the coordinate frame by a proper orthogonal matrix $Q \in SO(3)$ ($Q^T Q = I, \det Q = +1$) yields physically inconsistent predictions.
+
+To respect objectivity by construction, a constitutive closure must satisfy **exact rotational equivariance**:
+
+$$b\!\left(Q S Q^T,\, Q R Q^T\right) = Q\, b(S, R)\, Q^T \qquad \forall Q \in SO(3).$$
+
+### 1.2 Pope's (1975) integrity basis
+
+By the Cayley–Hamilton theorem in $\mathbb{R}^{3\times 3}$, any isotropic, symmetric, trace-free tensor function of a trace-free symmetric tensor $\hat{S}$ and an antisymmetric tensor $\hat{R}$ admits an exact finite expansion over **10 integrity-basis tensors** $T^{(1)}, \dots, T^{(10)}$ weighted by scalar coefficients depending solely on **5 scalar invariants** [G]:
+
+$$b_{ij}(\hat{S}, \hat{R}) = \sum_{n=1}^{10} g^{(n)}(\lambda_1, \dots, \lambda_5)\, T^{(n)}_{ij}(\hat{S}, \hat{R}),$$
+
+with the 5 independent scalar invariants:
+
+$$\lambda_1 = \operatorname{tr}(\hat{S}^2) \ge 0, \qquad \lambda_2 = \operatorname{tr}(\hat{R}^2) \le 0, \qquad \lambda_3 = \operatorname{tr}(\hat{S}^3), \qquad \lambda_4 = \operatorname{tr}(\hat{R}^2 \hat{S}), \qquad \lambda_5 = \operatorname{tr}(\hat{R}^2 \hat{S}^2).$$
+
+Because every $\lambda_k$ is a matrix trace, $\operatorname{tr}(Q A Q^T) = \operatorname{tr}(A)$ guarantees exact input invariance; and because every $T^{(n)}$ is a tensor polynomial in $\hat{S}, \hat{R}$, it satisfies $T^{(n)}(Q\hat{S}Q^T, Q\hat{R}Q^T) = Q T^{(n)}(\hat{S}, \hat{R}) Q^T$. The linear Boussinesq hypothesis is recovered as the special case $g^{(1)} = -C_\mu \approx -0.09$ and $g^{(2)} = \dots = g^{(10)} = 0$.
+
+In `cfd-torch-labs`, all 5 invariants and 10 basis tensors are implemented in `src/physics/turbulence/pope_basis.py` and verified in `float64` to $< 10^{-11}$ equivariance error (`tests/test_pope_basis.py`).
+
+## Ling et al. (2016) classical TBNN and its limitations
+
+### 2.1 Nondimensionalization and tensor merging layer
+
+Ling, Kurzawski, and Templeton (2016) nondimensionalize strain and rotation rates using the turbulent time scale $\tau_t = k/\varepsilon$:
+
+$$\hat{S} = \frac{k}{\varepsilon}\bar{S}, \qquad \hat{R} = \frac{k}{\varepsilon}\bar{R}.$$
+
+An MLP maps normalized invariants to $g \in \mathbb{R}^{10}$, which is contracted with the 10 basis tensors in the final layer (`LingTBNN` in `src/models/tbnn.py`).
+
+### 2.2 Practical pathologies identified post-2016
+
+Three well-documented issues drove the post-2016 evolution of TBNNs:
+
+1. **Higher-order basis explosion ($T^{(7)}\dots T^{(10)}$):** when $\|\hat{S}\|_F$ becomes large near walls or low-$\varepsilon$ zones, 4th- and 5th-order tensor products blow up under random initialization, causing nearly 100% unrealizable predictions at epoch 1.
+2. **Missing non-equilibrium physics:** $(\hat{S}, \hat{R})$ alone carry no explicit information about adverse pressure gradients ($\nabla p$) or turbulent transport ($\nabla k$).
+3. **A posteriori ill-conditioning:** injecting the full $\hat{b}$ explicitly into a RANS momentum solver can amplify small anisotropy errors into large mean-velocity errors [L].
+
+## Evolution 1: Wu, Xiao & Paterson (2018) — 47 invariants and implicit/explicit splitting
+
+### 3.1 Norm-bounded scaling
+
+To bound tensor magnitudes in $[0, 1)$ everywhere in the flow, Wu, Xiao, and Paterson (2018) replace $k/\varepsilon$ scaling with:
+
+$$\hat{S} = \frac{\bar{S}}{\|\bar{S}\|_F + \varepsilon/k}, \qquad \hat{R} = \frac{\bar{R}}{\|\bar{R}\|_F + \varepsilon/k}.$$
+
+Pressure and turbulent kinetic energy gradients are similarly nondimensionalized with consistent physical units:
+
+$$\widehat{\nabla k} = \frac{\nabla k}{\|\nabla k\|_2 + \varepsilon/\sqrt{k}}, \qquad \widehat{\nabla p} = \frac{\nabla p}{\|\nabla p\|_2 + \rho \|(\bar{\mathbf{U}}\cdot\nabla)\bar{\mathbf{U}}\|_2}.$$
+
+### 3.2 Antisymmetric gradient tensors $(A_p, A_k)$ and the 47 minimal invariants
+
+To preserve exact $SO(3)$ equivariance, each nondimensional vector $\mathbf{v} \in \{\widehat{\nabla p}, \widehat{\nabla k}\}$ is mapped to its skew-symmetric Levi-Civita dual:
+
+$$(A_v)_{ij} = -\epsilon_{ijk} v_k \implies A_{Qv} = Q A_v Q^T \quad \forall Q \in SO(3).$$
+
+Applying Spencer's (1971) invariant theory to one trace-free symmetric tensor and three skew-symmetric tensors $\{\hat{S}, \hat{R}, A_p, A_k\}$ yields a **minimal integrity basis of exactly 47 scalar invariants**:
+
+* **2** pure $\hat{S}$ invariants: $\operatorname{tr}(S^2), \operatorname{tr}(S^3)$;
+* **7** pure antisymmetric invariants of $\{\hat{R}, A_p, A_k\}$;
+* **9** invariants coupling $\hat{S}$ with 1 antisymmetric tensor;
+* **24** invariants coupling $\hat{S}$ with pairs of antisymmetric tensors;
+* **5** invariants coupling $\hat{S}$ with all 3 antisymmetric tensors simultaneously.
+
+In `src/physics/turbulence/wu2018_invariants.py`, all 47 traces are verified in `float64` with full matrix rank 47/47 and exact $SO(3)$ invariance $< 10^{-11}$ (`tests/test_wu2018_and_uq.py`).
+
+### 3.3 Implicit/explicit stabilization and Boussinesq anchoring
+
+Splitting the linear basis term ($T^{(1)} = \hat{S}$) from the nonlinear terms allows $b^{\text{lin}}$ to be treated **implicitly** via an effective eddy viscosity $\nu_t^{\text{eff}} = \max(-g^{(1)}, 0) k^2/\varepsilon$ inside the diffusive operator, leaving only the strictly anisotropic component $b^{\perp}$ as an explicit source:
+
+$$\hat{b}_{ij} = \underbrace{g^{(1)} T^{(1)}_{ij}}_{b^{\text{lin}} \text{ (implicit)}} + \underbrace{\sum_{n=2}^{10} g^{(n)} T^{(n)}_{ij}}_{b^{\perp} \text{ (explicit)}}.$$
+
+In `ResidualTBNN` (`src/models/tbnn.py`), the output head is zero-initialized and added to the Boussinesq anchor $g^{\text{Bous}} = (-C_\mu, 0, \dots, 0)$, so optimization starts exactly from the physically stable Boussinesq equilibrium.
+
+## Evolution 2: Differentiable realizability and uncertainty quantification (UQ)
+
+### 4.1 Differentiable Lumley realizability penalty
+
+Alongside post-hoc isotropic contraction ($b \leftarrow \alpha b$), realizability is enforced during training via differentiable eigenvalues (`torch.linalg.eigvalsh`) in `src/physics/turbulence/realizability.py`:
+
+$$\mathcal{L}_{\text{real}}(b) = \frac{1}{N} \sum_{c=1}^{N} \sum_{\alpha=1}^{3} \left[ \operatorname{ReLU}\!\left(-\frac{1}{3} - \lambda_\alpha(b_c)\right)^2 + \operatorname{ReLU}\!\left(\lambda_\alpha(b_c) - \frac{2}{3}\right)^2 \right].$$
+
+### 4.2 Deep Ensembles and equivariant heteroscedastic variance
+
+To flag out-of-distribution Reynolds numbers or corner regions, `HeteroscedasticTBNN` and `DeepEnsembleTBNN` (`src/models/tbnn_uq.py`) follow Lakshminarayanan et al. (2017) and Geneva & Zabaras (2019). Each ensemble member $m = 1, \dots, M$ predicts an equivariant mean $\mu^{(m)}_b$ and a **rotationally invariant** scalar log-variance $\log \sigma_m^2(\lambda)$, trained via Seitzer et al.'s (2022) **$\beta$-NLL**:
+
+$$\mathcal{L}_{\beta\text{-NLL}} = \frac{1}{2}\, \operatorname{sg}(\sigma^2)^\beta \left( \ln \sigma^2 + \frac{\|b_{\text{ref}} - \mu_b\|_F^2}{9\sigma^2} \right).$$
+
+By the law of total variance, predictive uncertainty decomposes into **epistemic** (ensemble disagreement) and **aleatoric** (data noise) components:
+
+$$\bar{b} = \frac{1}{M}\sum_{m=1}^{M} \mu^{(m)}_b, \qquad \sigma_{\text{tot}}^2 = \underbrace{\frac{1}{M}\sum_{m=1}^{M} (\mu^{(m)}_b - \bar{b})^2}_{\sigma_{\text{epi}}^2} + \underbrace{\frac{1}{M}\sum_{m=1}^{M} \sigma_m^2}_{\sigma_{\text{alea}}^2}.$$
+
+## Evolution 3: PyTorch a posteriori validation and OpenFOAM bridge
+
+### 5.1 2D spectral square-duct secondary-flow RANS solver
+
+To validate closures beyond *a priori* $b_{ij}$ RMSE, `src/solvers/duct_secondary_rans.py` solves the steady coupled longitudinal vorticity–streamfunction $(\Omega_x, \Psi)$ system directly in PyTorch over $(y, z) \in [-h, h]^2$:
+
+$$\bar{V}\partial_y \Omega_x + \bar{W}\partial_z \Omega_x = \nabla_\perp \cdot (\nu_{\text{eff}} \nabla_\perp \Omega_x) + \partial_y\partial_z\left[2k(b_{22}-b_{33})\right] + (\partial_z^2 - \partial_y^2)(2k b_{23}),$$
+
+$$\nabla_\perp^2 \Psi = -\Omega_x \quad (\Psi|_{\partial\Omega} = 0), \qquad \bar{V} = \partial_z \Psi, \qquad \bar{W} = -\partial_y \Psi.$$
+
+The Poisson equation is diagonalized exactly in $O(N^2 \log N)$ via a 2D Type-I Discrete Sine Transform (DST-I, residual $< 10^{-13}$ in `float64`) with Thom's wall vorticity boundary condition. On the unseen $Re = 2000$ square-duct test, Boussinesq fails to generate Prandtl's 8 corner vortices (**96.11%** rel. $L_2$ speed error), whereas the 47-invariant `DeepEnsembleTBNN` recovers all 8 vortices to **2.01%** rel. $L_2$ [M].
+
+### 5.2 Export to OpenFOAM, C++, and Rust
+
+Trained checkpoints export cleanly via `scripts/export_tbnn_openfoam.py` with zero Python runtime dependency:
+
+* **TorchScript (`tbnn_openfoam.pt`):** self-contained module (including `fvc::grad(U)` transpose, invariants, and realizability projection) for `LibTorch` / `tbnnFoam`;
+* **JSON ABI v1.0 (`tbnn_weights.json`):** portable weights, normalization statistics, and metadata for native **C/C++** or **Rust** (`PyO3`/`ndarray`) inference libraries.
+
+## References
+
+* **Banerjee, S., Krahl, R., Durst, F., & Zenger, C. (2007).** Presentation of anisotropy properties of turbulence, invariants versus eigenvalue approaches. *Journal of Turbulence*, 8, N32.
+* **Geneva, N., & Zabaras, N. (2019).** Quantifying model form uncertainty in Reynolds-averaged turbulence models with Bayesian deep neural networks. *Journal of Computational Physics*, 383, 125–147.
+* **Lakshminarayanan, B., Pritzel, A., & Blundell, C. (2017).** Simple and scalable predictive uncertainty estimation using deep ensembles. *NeurIPS*, 30.
+* **Ling, J., Kurzawski, A., & Templeton, J. (2016).** Reynolds averaged turbulence modelling using deep neural networks with embedded invariance. *Journal of Fluid Mechanics*, 807, 155–166.
+* **Lumley, J. L. (1978).** Computational modeling of turbulent flows. *Advances in Applied Mechanics*, 18, 123–176.
+* **McConkey, R., Yee, E., & Lien, F.-S. (2021).** A curated dataset for data-driven turbulence modelling. *Scientific Data*, 8, 255.
+* **Pope, S. B. (1975).** A more general effective-viscosity hypothesis. *Journal of Fluid Mechanics*, 72(2), 331–340.
+* **Seitzer, M., Tavakoli, A., Antic, D., & Martius, G. (2022).** On the pitfalls of heteroscedastic uncertainty estimation with probabilistic neural networks. *ICLR*.
+* **Spencer, A. J. M. (1971).** Theory of invariants. In *Continuum Physics*, Vol. I (ed. A. C. Eringen), Academic Press, 239–353.
+* **Wu, J.-L., Xiao, H., & Paterson, E. G. (2018).** Physics-informed machine learning approach for augmenting turbulence models: A comprehensive framework. *Physical Review Fluids*, 3(7), 074602.
