@@ -139,3 +139,40 @@ def evaluate_anisotropy_predictions(
                 }
 
     return metrics
+
+
+def evaluate_uq_calibration(
+    b_mean: torch.Tensor,
+    total_std: torch.Tensor,
+    epistemic_std: torch.Tensor,
+    aleatoric_std: torch.Tensor,
+    b_ref: torch.Tensor,
+) -> dict[str, float]:
+    """Evaluate probabilistic calibration and sharpness of UQ TBNN predictions."""
+    err = (b_mean - b_ref).detach().cpu().numpy()
+    std_tot = np.maximum(total_std.detach().cpu().numpy(), 1e-8)
+    std_epi = epistemic_std.detach().cpu().numpy()
+    std_alea = aleatoric_std.detach().cpu().numpy()
+
+    z = np.abs(err) / std_tot
+    cov_68 = float(np.mean(z <= 1.0))
+    cov_95 = float(np.mean(z <= 1.959964))
+    nll = float(np.mean(0.5 * (np.log(2.0 * np.pi * std_tot**2) + (err / std_tot) ** 2)))
+
+    # Cellwise correlation between Frobenius error and total predictive uncertainty
+    cell_err = np.sqrt(np.sum(err**2, axis=(-2, -1)))
+    cell_std = np.sqrt(np.sum(std_tot**2, axis=(-2, -1)))
+    if np.std(cell_err) > 1e-12 and np.std(cell_std) > 1e-12:
+        corr = float(np.corrcoef(cell_err, cell_std)[0, 1])
+    else:
+        corr = 0.0
+
+    return {
+        "gaussian_nll": nll,
+        "coverage_68pct": cov_68,
+        "coverage_95pct": cov_95,
+        "mean_total_std": float(np.mean(std_tot)),
+        "mean_epistemic_std": float(np.mean(std_epi)),
+        "mean_aleatoric_std": float(np.mean(std_alea)),
+        "error_uncertainty_corr": corr,
+    }

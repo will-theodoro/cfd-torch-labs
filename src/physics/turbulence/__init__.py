@@ -21,21 +21,31 @@ from src.physics.turbulence.realizability import (
     realizability_violation_rate,
     reynolds_stress_from_anisotropy,
 )
+from src.physics.turbulence.wu2018_invariants import (
+    WU2018_INVARIANT_NAMES,
+    compute_wu2018_invariants,
+    nondimensionalize_pressure_tke_gradients,
+    vector_to_antisymmetric,
+)
 
 __all__ = [
+    "WU2018_INVARIANT_NAMES",
     "anisotropy_eigenvalues",
     "anisotropy_from_reynolds_stress",
     "barycentric_coordinates",
     "barycentric_triangle_xy",
     "compute_pope_invariants",
     "compute_pope_tensor_basis",
+    "compute_wu2018_invariants",
     "decompose_velocity_gradient",
     "from_openfoam_grad",
     "is_realizable",
+    "nondimensionalize_pressure_tke_gradients",
     "nondimensionalize_strain_rotation",
     "normalize_invariants",
     "project_realizable",
     "realizability_penalty_loss",
     "realizability_violation_rate",
     "reynolds_stress_from_anisotropy",
+    "vector_to_antisymmetric",
 ]
