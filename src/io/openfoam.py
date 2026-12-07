@@ -18,6 +18,16 @@ from typing import Any
 
 import numpy as np
 
+try:
+    import cfd_kernels_rs as _rust_kernels  # type: ignore[import-not-found]
+except ImportError:
+    _rust_kernels = None
+
+
+def has_rust_kernels() -> bool:
+    """Return True when the optional compiled `cfd_kernels_rs` Rust wheel is installed."""
+    return _rust_kernels is not None
+
 _BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _LINE_COMMENT_RE = re.compile(r"//[^\n]*")
 _NONUNIFORM_RE = re.compile(
@@ -70,18 +80,26 @@ def read_openfoam_internal_field(
     path: str | Path,
     n_cells_if_uniform: int | None = None,
     transpose_tensor: bool = False,
+    use_rust: bool = True,
 ) -> np.ndarray:
     """Read an OpenFOAM ASCII ``internalField`` into a float64 NumPy array.
 
-    Args:
-        path: Path to OpenFOAM field file (e.g., ``case/1000/gradU``).
-        n_cells_if_uniform: Required if ``internalField`` is ``uniform`` to expand to (N, ...).
-        transpose_tensor: If True and the field is a 3x3 tensor, transpose the last two axes
-            to convert OpenFOAM ``fvc::grad(U)`` (dU_j/dx_i) to Pope/Ling (dU_i/dx_j).
+    Automatically accelerates parsing with the compiled ``cfd_kernels_rs`` Rust wheel
+    when installed (unless ``use_rust=False``), falling back transparently to pure Python.
     """
     field_path = Path(path)
     if not field_path.exists():
         raise FileNotFoundError(f"OpenFOAM field file not found: {field_path}")
+
+    if use_rust and _rust_kernels is not None:
+        return np.asarray(
+            _rust_kernels.read_openfoam_field(
+                str(field_path),
+                n_cells_if_uniform=n_cells_if_uniform,
+                transpose_tensor=transpose_tensor,
+            ),
+            dtype=np.float64,
+        )
 
     raw_text = field_path.read_text(encoding="utf-8", errors="replace")
     clean = _strip_comments(raw_text)
@@ -155,11 +173,23 @@ def write_openfoam_symm_tensor_field(
     object_name: str = "b_tbnn",
     dimensions: str = "[0 0 0 0 0 0 0]",
     location: str = "0",
+    use_rust: bool = True,
 ) -> Path:
     """Write a symmetric (N, 3, 3) tensor field as an OpenFOAM ASCII ``volSymmTensorField``."""
     arr = np.asarray(tensor_3x3, dtype=np.float64)
     if arr.ndim != 3 or arr.shape[1:] != (3, 3):
         raise ValueError(f"Expected shape (N, 3, 3), got {arr.shape}")
+
+    out_path = Path(path)
+    if use_rust and _rust_kernels is not None:
+        _rust_kernels.write_openfoam_symm_tensor(
+            str(out_path),
+            np.ascontiguousarray(arr, dtype=np.float64),
+            object_name=object_name,
+            dimensions=dimensions,
+            location=location,
+        )
+        return out_path
 
     voigt = _symm3x3_to_voigt6(arr)
     n = voigt.shape[0]
