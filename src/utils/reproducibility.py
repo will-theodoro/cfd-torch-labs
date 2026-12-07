@@ -1,4 +1,4 @@
-"""Reproducibility, device/dtype resolution, and environment metadata capture."""
+"""Reproducibility, cross-platform device/dtype resolution (CUDA/MPS/CPU), and metadata capture."""
 
 from __future__ import annotations
 
@@ -13,14 +13,22 @@ import numpy as np
 import torch
 
 
+def is_mps_available() -> bool:
+    """Return True when Apple Silicon Metal Performance Shaders (MPS) backend is available."""
+    mps_backend = getattr(torch.backends, "mps", None)
+    return bool(mps_backend is not None and mps_backend.is_available())
+
+
 def set_seed(seed: int, deterministic: bool = False) -> None:
-    """Seed Python, NumPy, and PyTorch RNGs for reproducible experiments."""
+    """Seed Python, NumPy, and PyTorch RNGs for reproducible cross-platform experiments."""
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed(seed)
         torch.cuda.manual_seed_all(seed)
+    if is_mps_available() and hasattr(torch, "mps"):
+        torch.mps.manual_seed(seed)
 
     if deterministic:
         torch.use_deterministic_algorithms(True, warn_only=True)
@@ -30,12 +38,21 @@ def set_seed(seed: int, deterministic: bool = False) -> None:
 
 
 def resolve_device(device: str = "auto") -> torch.device:
-    """Resolve 'auto', 'cuda', or 'cpu' into a torch.device."""
+    """Resolve 'auto', 'cuda', 'mps', or 'cpu' into a torch.device (Windows/Linux/macOS)."""
     if device == "auto":
-        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        if torch.cuda.is_available():
+            return torch.device("cuda")
+        if is_mps_available():
+            return torch.device("mps")
+        return torch.device("cpu")
+
     resolved = torch.device(device)
     if resolved.type == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("CUDA requested via --device cuda, but no CUDA device is available.")
+    if resolved.type == "mps" and not is_mps_available():
+        raise RuntimeError(
+            "MPS requested via --device mps, but Apple Metal (MPS) is not available on this host."
+        )
     return resolved
 
 
@@ -53,12 +70,9 @@ def resolve_dtype(dtype_name: str) -> torch.dtype:
 def _get_git_info() -> dict[str, Any]:
     """Return current git commit hash and dirty flag when inside a git repo."""
     try:
-        commit = (
-            subprocess.check_output(
-                ["git", "rev-parse", "HEAD"], stderr=subprocess.DEVNULL, text=True
-            )
-            .strip()
-        )
+        commit = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], stderr=subprocess.DEVNULL, text=True
+        ).strip()
         status = subprocess.check_output(
             ["git", "status", "--porcelain"], stderr=subprocess.DEVNULL, text=True
         ).strip()
@@ -68,10 +82,12 @@ def _get_git_info() -> dict[str, Any]:
 
 
 def collect_environment_metadata(seed: int, device: torch.device) -> dict[str, Any]:
-    """Capture hardware, software, and git metadata for experiment provenance."""
+    """Capture hardware, OS, software, and git metadata for experiment provenance."""
     meta: dict[str, Any] = {
         "timestamp_utc": datetime.now(UTC).isoformat(),
         "seed": seed,
+        "os": platform.system(),
+        "machine": platform.machine(),
         "python_version": sys.version.split()[0],
         "platform": platform.platform(),
         "torch_version": torch.__version__,
@@ -79,6 +95,7 @@ def collect_environment_metadata(seed: int, device: torch.device) -> dict[str, A
         "device": str(device),
         "cuda_available": torch.cuda.is_available(),
         "cuda_version": torch.version.cuda,
+        "mps_available": is_mps_available(),
         "gpu_name": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
         "git": _get_git_info(),
     }
