@@ -47,7 +47,7 @@ $$R_{ij} = -\frac{1}{2}\epsilon_{ijk}\omega_k.$$
 
 Two useful results follow immediately. First, $R_{ij} R_{ij} = \frac{1}{2}|\boldsymbol{\omega}|^2$ (since $\epsilon_{ijk}\epsilon_{ijl} = 2\delta_{kl}$), and because $R$ is antisymmetric, $\operatorname{tr}(R^2) = R_{ij} R_{ji} = -R_{ij} R_{ij} = -\frac{1}{2}|\boldsymbol{\omega}|^2 \le 0$. Second, $\operatorname{tr}(S^2) = S_{ij} S_{ij} \ge 0$. These two signs explain why the TBNN invariants have definite signs.
 
-> **Project convention.** Throughout the code (`gradU[i][j]`) and in the Kaggle dataset, $\text{gradU}_{ij} = \partial_j U_i$, the convention of Pope and Ling. OpenFOAM's `fvc::grad` returns $\partial_i U_j$ (transposed), so `tbnnFoam` transposes it before calling the C core.
+> **Project convention.** Throughout the code (`grad_u[..., i, j]`) and in the Kaggle dataset, $\text{gradU}_{ij} = \partial_j U_i$, the convention of Pope and Ling. OpenFOAM's `fvc::grad` returns $\partial_i U_j$ (transposed), so `from_openfoam_grad` and `src/io/openfoam.py` transpose it explicitly.
 
 ## Conservation of mass and momentum
 
@@ -239,7 +239,7 @@ $$\bar{U}_j \partial_j k = \underbrace{-\overline{u'_i u'_j}\,\partial_j \bar{U}
 * The transport term combines turbulent transport, pressure diffusion, and viscous diffusion.
 * $\tilde{\varepsilon}$ is dissipation (pseudo-dissipation, §4.4).
 
-Production $P_k$ matters for the project: if a model (such as a coupled TBNN) imposes an anisotropy $a_{ij}$, the corresponding production is $P = -a_{ij}\partial_j \bar{U}_i$, which is what the `tbnnLaunderSharmaKE` model in CFDPython-BR adds to the $k$ and $\varepsilon$ equations for consistency.
+Production $P_k$ matters for *a posteriori* coupling: when a TBNN closure imposes an anisotropy $a_{ij} = 2k b_{ij}$, the corresponding consistent production is $P_k = -a_{ij}\partial_j \bar{U}_i$, which must be supplied to the $k$ and $\varepsilon/\omega$ equations in the C++ OpenFOAM plugin (`cfd-openfoam-tbnn`).
 
 ## The wall: shear stress, wall units, and the log law
 
@@ -432,7 +432,7 @@ Integrating over a cell of volume $V$ and applying the divergence theorem,
 
 $$\frac{\mathrm{d}}{\mathrm{d}t}\int_V \phi\,\mathrm{d}V + \sum_f (U_j \phi - \Gamma \partial_j \phi)_f\, n_j A_f = \int_V s\,\mathrm{d}V.$$
 
-The sum runs over cell faces $f$ (area $A_f$, normal $\mathbf{n}$). Conservation is exact by construction: flux leaving one cell enters its neighbor. The numerical scheme's job is to interpolate values and gradients at faces. Pressure-velocity coupling is handled by algorithms such as **SIMPLE** (predicts velocity with the previous pressure, corrects pressure to enforce $\partial_i U_i = 0$, and iterates with under-relaxation). The project uses OpenFOAM-11 (Foundation) ported to macOS (`~/OFBuild`).
+The sum runs over cell faces $f$ (area $A_f$, normal $\mathbf{n}$). Conservation is exact by construction: flux leaving one cell enters its neighbor. The numerical scheme's job is to interpolate values and gradients at faces. Pressure-velocity coupling is handled by algorithms such as **SIMPLE** (predicts velocity with the previous pressure, corrects pressure to enforce $\partial_i U_i = 0$, and iterates with under-relaxation). Within the project ecosystem, the Python OpenFOAM ASCII field bridge and TorchScript/JSON export live in `cfd-torch-labs` (`src/io/openfoam.py`, `scripts/predict_openfoam_case.py`, and `scripts/export_tbnn_openfoam.py`), while the compiled OpenFOAM C++ solver/plugin lives in the dedicated `cfd-openfoam-tbnn` repository.
 
 ### 10.3 A priori and a posteriori evaluation
 
@@ -443,8 +443,8 @@ The sum runs over cell faces $f$ (area $A_f$, normal $\mathbf{n}$). Conservation
 
 | Quantity | Definition | How to obtain | Where it lives |
 | :--- | :--- | :--- | :--- |
-| $\partial_j U_i$ | velocity gradient | `grad_u` $(N, 3, 3)$, convention $\partial_j U_i$; in OpenFOAM, `fvc::grad(U)` transposed | Kaggle dataset / `tbnnFoam` |
-| $S_{ij}, R_{ij}$ | symmetric and antisymmetric parts | $\frac{1}{2}(G \pm G^T)$, then scaled by $k/\varepsilon$ for TBNN | `tbnn_basis` (C), `basis_numpy` |
+| $\partial_j U_i$ | velocity gradient | `grad_u` $(N, 3, 3)$, convention $\partial_j U_i$; in OpenFOAM, `fvc::grad(U)` transposed | `scripts/prepare_mcconkey_duct.py` / `src/io/openfoam.py` |
+| $S_{ij}, R_{ij}$ | symmetric and antisymmetric parts | $\frac{1}{2}(G \pm G^T)$, scaled via `ling2016` ($k/\varepsilon$) or `wu2018` | `src/physics/turbulence/kinematics.py` |
 | $k$ | $\frac{1}{2}\overline{u'_i u'_i}$ | DNS: $\frac{1}{2}\operatorname{tr}$ of Reynolds stress; RANS: model variable. `k_ref` (DNS) and `k` (RANS) | dataset |
 | $\varepsilon$ | dissipation | RANS: `epsilon` field; DNS: from $k$ budget (`REF.csv` has no $\varepsilon$ column) | dataset |
 | $\overline{u'_i u'_j}$ | Reynolds stress tensor | DNS/LES: statistic; file `reynolds_stress` | dataset |
@@ -452,8 +452,8 @@ The sum runs over cell faces $f$ (area $A_f$, normal $\mathbf{n}$). Conservation
 | $\nu_t$ | eddy viscosity | $C_\mu k^2/\varepsilon$, or the `nut` field | dataset |
 | $\tau_w, u_\tau$ | wall friction | wall gradient of $\bar{U}$, or force balance (§3.3) | **not computed in this project** |
 | $y^+$ | wall distance in wall units | $y u_\tau/\nu$; original Kaggle `REF.csv` has `REF_yplus` (not copied to `processed/`) | **not verified** |
-| $\lambda_\alpha(b)$ | eigenvalues of $b$ | closed form (Smith) in C | `tbnn_eigvals_sym` |
-| $C_{1c}, C_{2c}, C_{3c}$ | barycentric coordinates | §8.3 | used in `data-master-will` |
+| $\lambda_\alpha(b)$ | eigenvalues of $b$ | differentiable `torch.linalg.eigvalsh` (PyTorch) and Rust core planned in `cfd-kernels-rs` | `src/physics/turbulence/realizability.py` |
+| $C_{1c}, C_{2c}, C_{3c}$ | barycentric coordinates | §8.3 + 2D equilateral triangle projection | `src/physics/turbulence/realizability.py` |
 
 **Numerical check** [M]. For the $Re = 3500$ case, $b$ was computed from `reynolds_stress` and `k_ref` using the §8.1 definition and compared against `b_ref`: the maximum difference was $3.5 \times 10^{-3}$ (median $5 \times 10^{-6}$), at the point of smallest $k$ ($6 \times 10^{-5}$), near the wall where dividing by $k$ amplifies the single-precision storage of the files. The trace of $\overline{u'_i u'_j}$ matches $2k$ within $5 \times 10^{-6}$ relative error. The cause of the maximum discrepancy was **attributed** to numerical precision; it was not investigated further.
 
