@@ -181,9 +181,15 @@ def export_tbnn_checkpoint(
     ts_path = out_dir / "tbnn_openfoam.pt"
     traced.save(str(ts_path))
 
-    # Export portable JSON contract for Rust / C++ native inference engines
+    # Export portable JSON contract (ABI v1.1) for Rust (cfd-kernels-rs) / OpenFOAM C++ engines
+    min_lv = float(getattr(model, "min_log_var", -13.0))
+    max_lv = float(getattr(model, "max_log_var", 0.0))
+    if hasattr(model, "members") and len(model.members) > 0:
+        min_lv = float(getattr(model.members[0], "min_log_var", min_lv))
+        max_lv = float(getattr(model.members[0], "max_log_var", max_lv))
+
     json_payload: dict[str, Any] = {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "model_name": cfg.model.name,
         "invariant_set": cfg.features.invariant_set,
         "n_invariants": cfg.model.n_invariants,
@@ -194,6 +200,8 @@ def export_tbnn_checkpoint(
         "standardize": cfg.features.standardize,
         "expect_openfoam_grad": expect_openfoam_grad,
         "c_mu": cfg.model.c_mu,
+        "min_log_var": min_lv,
+        "max_log_var": max_lv,
         "feature_stats": feature_stats,
         "state_dict": {k_name: v.detach().cpu().tolist() for k_name, v in model.state_dict().items()},
     }
