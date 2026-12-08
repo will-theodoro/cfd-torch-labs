@@ -63,8 +63,16 @@ KAGGLE_DATASET_CATALOG: dict[str, KaggleDatasetSpec] = {
 }
 
 
+def has_kaggle_cli_auth() -> bool:
+    """Detect Kaggle CLI 2.x token/credentials (access_token, credentials.json, KAGGLE_API_TOKEN)."""
+    if os.environ.get("KAGGLE_API_TOKEN", "").strip():
+        return True
+    config_dir = Path(os.environ.get("KAGGLE_CONFIG_DIR", str(Path.home() / ".kaggle")))
+    return any((config_dir / fname).exists() for fname in ("access_token", "credentials.json", "kaggle.json"))
+
+
 def resolve_kaggle_credentials() -> tuple[str, str] | None:
-    """Locate Kaggle (username, key) from env vars or ~/.kaggle/kaggle.json."""
+    """Locate legacy Kaggle (username, key) from env vars or ~/.kaggle/kaggle.json."""
     env_user = os.environ.get("KAGGLE_USERNAME", "").strip()
     env_key = os.environ.get("KAGGLE_KEY", "").strip()
     if env_user and env_key:
@@ -96,11 +104,27 @@ def safe_extract_zip(zip_path: Path, dest_dir: Path) -> int:
     return extracted
 
 
-def _download_via_cli(slug: str, dest_dir: Path) -> bool:
+def _download_via_cli(slug: str, dest_dir: Path, files: list[str] | None = None) -> bool:
     kaggle_bin = shutil.which("kaggle")
     if kaggle_bin is None:
         return False
     print(f"[kaggle-download] Using kaggle CLI: {kaggle_bin}", flush=True)
+    if files:
+        for fname in files:
+            cmd = [
+                kaggle_bin,
+                "datasets",
+                "download",
+                "-d",
+                slug,
+                "-f",
+                fname,
+                "-p",
+                str(dest_dir),
+                "--unzip",
+            ]
+            subprocess.run(cmd, check=True)
+        return True
     cmd = [
         kaggle_bin,
         "datasets",
@@ -191,6 +215,7 @@ def download_dataset(
     dest_dir: Path,
     force: bool = False,
     dry_run: bool = False,
+    files: list[str] | None = None,
 ) -> Path:
     """Download and extract a Kaggle dataset cross-platform into ``dest_dir``."""
     manifest_path = dest_dir / "manifest.json"
@@ -203,23 +228,31 @@ def download_dataset(
         return dest_dir
 
     creds = resolve_kaggle_credentials()
+    cli_auth = has_kaggle_cli_auth()
     if dry_run:
         print(
             f"[kaggle-download] DRY RUN | slug={slug} | dest={dest_dir} | "
-            f"credentials_found={creds is not None}",
+            f"files={files} | credentials_found={creds is not None or cli_auth}",
             flush=True,
         )
         return dest_dir
 
-    if creds is None:
+    if creds is None and not cli_auth:
         raise RuntimeError(
-            "Kaggle credentials not found. Set KAGGLE_USERNAME and KAGGLE_KEY environment "
-            f"variables, or place your Kaggle API token at {Path.home() / '.kaggle' / 'kaggle.json'}."
+            "Kaggle credentials not found. Configure Kaggle CLI 2.x (~/.kaggle/access_token or "
+            "KAGGLE_API_TOKEN), or set KAGGLE_USERNAME/KAGGLE_KEY / ~/.kaggle/kaggle.json."
         )
 
     dest_dir.mkdir(parents=True, exist_ok=True)
-    used_external = _download_via_cli(slug, dest_dir) or _download_via_kagglehub(slug, dest_dir)
+    used_external = _download_via_cli(slug, dest_dir, files=files) or _download_via_kagglehub(
+        slug, dest_dir
+    )
     if not used_external:
+        if creds is None:
+            raise RuntimeError(
+                "Install the official `kaggle` CLI to use Kaggle 2.x access_token authentication, "
+                "or provide legacy KAGGLE_USERNAME/KAGGLE_KEY for the stdlib HTTP fallback."
+            )
         _download_via_stdlib_http(slug, dest_dir, creds)
 
     write_dataset_manifest(slug, dest_dir)
@@ -254,6 +287,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=str,
         default=None,
         help="Destination folder (defaults to catalog subdir under data/raw/).",
+    )
+    parser.add_argument(
+        "--files",
+        nargs="*",
+        default=None,
+        help="Optional selective file list to download via `kaggle datasets download -f <file>`.",
+    )
+    parser.add_argument(
+        "--full",
+        action="store_true",
+        help="Download the full Kaggle archive instead of curated CSV files (for mcconkey-turbulence).",
     )
     parser.add_argument("--force", action="store_true", help="Re-download even if manifest exists.")
     parser.add_argument(
@@ -303,7 +347,17 @@ def main(argv: list[str] | None = None) -> None:
     else:
         raise SystemExit("Specify --dataset <name>, --slug <owner/name>, or --list.")
 
-    download_dataset(slug=slug, dest_dir=dest_dir, force=args.force, dry_run=args.dry_run)
+    selected_files = args.files
+    if selected_files is None and args.dataset == "mcconkey-turbulence" and not args.full:
+        selected_files = ["REF.csv", f"{args.rans_model}.csv"]
+
+    download_dataset(
+        slug=slug,
+        dest_dir=dest_dir,
+        force=args.force,
+        dry_run=args.dry_run,
+        files=selected_files,
+    )
 
     if args.prepare_duct and not args.dry_run:
         prep_script = Path(__file__).resolve().parent / "prepare_mcconkey_duct.py"

@@ -42,8 +42,8 @@ model:
 training:
   dtype: "float32"
   epochs: 200
-  batch_size: 256
-  lr: 1.5e-3
+  batch_size: 2048
+  lr: 2.0e-3
   min_lr: 1.0e-5
   weight_decay: 1.0e-5
   beta_nll: 0.5
@@ -51,6 +51,7 @@ training:
   lambda_coeff_l2: 1.0e-5
   grad_clip: 5.0
   enforce_realizability_eval: true
-  run_aposteriori_solver: true
+  # McConkey 96x96 mesh is wall-stretched (~8.1x ratio); use cfd-openfoam-tbnn for 3D a posteriori RANS
+  run_aposteriori_solver: false
   aposteriori_max_iter: 2500
   log_every: 20
