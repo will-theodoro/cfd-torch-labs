@@ -30,7 +30,7 @@ uv run python run.py --method tbnn --config configs/tbnn/wu2018_47inv_ensemble_u
 > **Want to run the Lid-Driven Cavity PINN or mathematical verification suite instead?**
 > ```bash
 > uv run python run.py --method pinn --config configs/default.yaml   # Adam + L-BFGS + Ghia (1982) V&V
-> uv run pytest -v                                                   # 65 float64 MMS, SO(3) & solver tests
+> uv run pytest -v                                                   # 66 float64 MMS, SO(3) & solver tests
 > ```
 
 ---
@@ -51,7 +51,7 @@ Explore the offline KaTeX-rendered **interactive mindmaps** and **step-by-step d
 
 ## Verified Benchmark Results
 
-All results below were measured on an **NVIDIA RTX 3050 Laptop GPU** and are backed by **65 automated `float64` verification & unit tests** (exact Kovasznay MMS $< 10^{-11}$, exact $SO(3)$ invariance across all 47 Wu invariants $< 10^{-11}$ with verified functional Jacobian rank 11 and 27/20 $O(3)$ reflection parity, Pope-10 pointwise rank 5, exact Boussinesq / Wu-2018 $\nu_t^{\text{eff}}$ scaling, and exact spectral DST-I Poisson solver $< 10^{-13}$).
+All results below were measured on an **NVIDIA RTX 3050 Laptop GPU** and are backed by **66 automated `float64` verification & unit tests** (exact Kovasznay MMS $< 10^{-11}$, exact $SO(3)$ invariance across all 47 Wu invariants $< 10^{-11}$ with verified functional Jacobian rank 11 and 27/20 $O(3)$ reflection parity, Pope-10 pointwise rank 5, exact Boussinesq / Wu-2018 $\nu_t^{\text{eff}}$ scaling, and exact spectral DST-I Poisson solver $< 10^{-13}$).
 
 ### Track 1 — 2D Laminar Lid-Driven Cavity PINN ($Re = 100$)
 
@@ -75,23 +75,30 @@ Two-stage optimization (**Adam + CosineAnnealingLR → L-BFGS `strong_wolfe`**) 
 </p>
 </details>
 
-### Track 2 — 3D RANS Turbulence Closure & TBNN Evolution (Synthetic Square-Duct Verification)
+### Track 2 — 3D RANS Turbulence Closure & TBNN Evolution (Real McConkey 2021 DNS)
+
+#### A) Real Physical DNS Benchmark — McConkey, Yee & Lien (2021) Square Duct (`komegasst` → Pinelli 2010 DNS)
+
+Strict leave-$Re$-out generalization split over the real Kaggle DNS dataset (`ryleymcconkey/ml-turbulence-dataset`, 96×96 wall-stretched cross-section, 9,216 cells per case):
+- **Train:** $Re \in \{1100, 1500, 1800, 2600, 3500\}$ (`46,080` cells) · **Val:** $Re = 2900$ (`9,216` cells) · **Unseen Test:** $Re = 2000$ (`9,216` cells)
+
+| Model (Real McConkey DNS, Unseen $Re = 2000$) | Invariants &amp; Physics Regularization | Test Frob. RMSE | Reduction vs. Exact Boussinesq | $b_{22}-b_{33}$ $R^2$ | Post-Proj Unrealizable | UQ 95% Cov. (5-DoF) |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| **Exact Linear Boussinesq** | $b = -C_\mu (k/\varepsilon) S$ ($C_\mu = 0.09$) | `0.6320` | — | `0.000` | `0.00%` | — |
+| **`LingTBNN` (2016)** (`ling2016_square_duct_npz.yaml`) | Pope 5 inv (`ling2016`), 8×30 Tanh | `0.2581` | **59.2%** | `0.6255` | `0.00%` | — |
+| **`DeepEnsembleTBNN` (Wu 47 + UQ)** (`mcconkey_wu2018_uq_npz.yaml`) | **Wu 47 inv** (`wu2018`) + M=5 $\beta$-NLL + $\mathcal{L}_{\text{real}}$ | **`0.2097`** | **66.8%** | **`0.6663`** | **`0.00%`** | **`93.5%`** ($r = 0.978$) |
+
+- Shear-anisotropy generalization on unseen $Re = 2000$ DNS (`DeepEnsembleTBNN`): $b_{12}\; R^2 = 0.759$, $b_{13}\; R^2 = 0.718$, $b_{23}\; R^2 = 0.548$, error-uncertainty correlation $r = 0.978$.
+
+#### B) Zero-Download Synthetic Verification Benchmark &amp; Mathematical Properties
 
 > [!NOTE]
-> **Scientific Scope & Verification Caveat:** The built-in square-duct configs (`ling2016_duct_synthetic.yaml`, `residual_tbnn_realizable.yaml`, `wu2018_47inv_ensemble_uq.yaml`) evaluate on a **synthetic constitutive law** (`generate_synthetic_square_duct_case`, constructed in the Pope/Wu tensor basis with added realizable noise) to provide a fast, deterministic, zero-download verification benchmark for training, Lumley realizability, UQ calibration, and Wu (2018) implicit/explicit secondary-flow coupling. Because the synthetic target lies in the Pope tensor family, these numbers measure **pipeline & constitutive-law recovery** rather than generalization on physical DNS turbulence. For real physical DNS/LES evaluation, download the **McConkey et al. (2021)** dataset and run `configs/tbnn/mcconkey_wu2018_uq_npz.yaml` (see [Real Kaggle Data & OpenFOAM Integration](#real-kaggle-data--openfoam-integration)).
+> The built-in synthetic configs (`ling2016_duct_synthetic.yaml`, `residual_tbnn_realizable.yaml`, `wu2018_47inv_ensemble_uq.yaml`) evaluate on a controlled synthetic constitutive law (`generate_synthetic_square_duct_case`) for fast, zero-download pipeline verification (training, realizability, UQ calibration, and Wu 2018 implicit/explicit 2D secondary-flow solver coupling). Because the synthetic target lies in the Pope tensor family, synthetic runs verify constitutive-law recovery rather than physical turbulence modeling; use the McConkey DNS benchmark above for physical generalization claims.
 
-- **Leave-$Re$-Out split:** **Train** $Re \in \{1800, 2500, 3500\}$ · **Val** $Re = 2900$ (strictly required; never falls back to test) · **Unseen Test** $Re = 2000$.
 - **Mathematical structure:**
   - The 10 Pope (1975) basis tensors span the 5D space of symmetric trace-free 3×3 tensors (pointwise rank 5); basis coefficients $g^{(n)}$ are regularized via `lambda_coeff_l2`.
   - The 47 Wu (2018) invariants form a minimal **polynomial integrity basis** with 11 functional degrees of freedom and exact $SO(3)$ invariance (27 even / 20 odd under improper reflections $O(3)\setminus SO(3)$ because $A_p, A_k$ are Levi-Civita pseudotensors).
-  - The 2D duct secondary-flow solver uses Wu (2018) implicit/explicit coupling ($\nu_{\text{eff}} = \nu + \nu_t^{\text{eff}}$ implicit + only $b^{\perp}$ explicit, with exact $V=W=0$ for linear Boussinesq and two-way iterative closure re-evaluation).
-
-| Model (Synthetic Duct Verification) | Invariants &amp; Physics Regularization | *A Priori* Test Frob. RMSE | $b_{22}-b_{33}$ $R^2$ | Realizability Violation (Post-Proj) |
-| :--- | :--- | :---: | :---: | :---: |
-| Exact Linear Boussinesq | $b = -C_\mu (k/\varepsilon) S$ (exact $V=W=0$ coupled) | Baseline | `0.0` | `0.0%` |
-| **`LingTBNN` (2016)** | Pope 5 inv (`ling2016`), 8×30 Tanh | `~0.024` | `~0.97` | `0.0%` |
-| **`ResidualTBNN` (Post-2016)** | Pope 5 inv (`wu2018`) + $\mathcal{L}_{\text{real}}$ | `~0.0034` | `~0.999` | `0.0%` |
-| **`DeepEnsembleTBNN` (Wu 47 + UQ)** | **Wu 47 inv** + M=5 $\beta$-NLL (5-DoF UQ) + $\mathcal{L}_{\text{real}}$ | `~0.0034` | `~0.999` | `0.0%` |
+  - The 2D duct secondary-flow solver uses Wu (2018) implicit/explicit coupling ($\nu_{\text{eff}} = \nu + \nu_t^{\text{eff}}$ implicit + only $b^{\perp}$ explicit, with exact $V=W=0$ for linear Boussinesq and two-way iterative closure re-evaluation on uniform grids; for stretched 3D meshes use [`cfd-openfoam-tbnn`](https://github.com/will-theodoro/cfd-openfoam-tbnn)).
 
 <details>
 <summary><b>View Track 2 Visual Diagnostics (UQ Calibration &amp; Lumley Barycentric Map)</b></summary>
@@ -107,12 +114,19 @@ Two-stage optimization (**Adam + CosineAnnealingLR → L-BFGS `strong_wolfe`**) 
 
 ## Real Kaggle Data & OpenFOAM Integration
 
-### 1. Cross-Platform Kaggle Downloader (McConkey et al., 2021)
-Datasets are never committed to Git. Set `KAGGLE_USERNAME`/`KAGGLE_KEY` (or `~/.kaggle/kaggle.json`) and run on Windows, Linux, or macOS:
+### 1. Cross-Platform Kaggle CLI & Downloader (McConkey et al., 2021)
+Datasets are never committed to Git. Configure Kaggle CLI 2.x (`~/.kaggle/access_token` or `KAGGLE_API_TOKEN`) or legacy `kaggle.json`, then fetch only the required tabular CSVs (~850 MB):
 
 ```bash
-uv run python scripts/download_kaggle_dataset.py --list
+# Direct Kaggle CLI (recommended):
+kaggle datasets download -d ryleymcconkey/ml-turbulence-dataset -f REF.csv -p data/raw/mcconkey --unzip
+kaggle datasets download -d ryleymcconkey/ml-turbulence-dataset -f komegasst.csv -p data/raw/mcconkey --unzip
+uv run python scripts/prepare_mcconkey_duct.py --raw-dir data/raw/mcconkey --output-dir data/processed/square_duct --rans-model komegasst
+
+# Or via the Python wrapper (delegates to kaggle CLI + records manifest.json + prepares .npz):
 uv run python scripts/download_kaggle_dataset.py --dataset mcconkey-turbulence --prepare-duct
+
+# Train on real McConkey DNS square duct:
 uv run python run.py --method tbnn --config configs/tbnn/mcconkey_wu2018_uq_npz.yaml
 ```
 
