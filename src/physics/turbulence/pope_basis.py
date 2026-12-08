@@ -1,5 +1,12 @@
 """Pope (1975) / Ling et al. (2016) integrity basis and scalar invariants for 3D RANS.
 
+Mathematical remark:
+    The 10 basis tensors T^(1)...T^(10) form a complete polynomial integrity basis for
+    symmetric trace-free 3x3 tensors constructed from (S, R). Because the space of
+    symmetric trace-free 3x3 matrices is 5-dimensional, the 10 tensors have pointwise
+    rank at most 5 at any single spatial point; scalar coefficients g^(n) are therefore
+    not uniquely identifiable without regularization (e.g., ``lambda_coeff_l2``).
+
 References:
     - S. B. Pope, "A more general effective-viscosity hypothesis",
       Journal of Fluid Mechanics, Vol. 72, Part 2, pp. 331-340, 1975.

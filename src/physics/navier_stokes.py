@@ -43,7 +43,11 @@ def predict_velocity_pressure(
     Never mutates ``xy`` in-place.
     """
     if formulation == "primitive":
-        pred = model(xy)
+        if create_graph:
+            pred = model(xy)
+        else:
+            with torch.no_grad():
+                pred = model(xy)
         return pred[:, 0:1], pred[:, 1:2], pred[:, 2:3]
 
     if formulation == "streamfunction":

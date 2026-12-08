@@ -217,7 +217,8 @@ class DeepEnsembleTBNN(BaseTBNN):
         var_stack = torch.stack(alea_vars, dim=0)  # (M, ..., 3, 3)
 
         mean = mean_stack.mean(dim=0)
-        epistemic_var = torch.mean((mean_stack - mean.unsqueeze(0)) ** 2, dim=0)
+        # Bessel-corrected unbiased epistemic variance (1 / (M - 1)) across M >= 2 ensemble members
+        epistemic_var = mean_stack.var(dim=0, unbiased=True)
         aleatoric_var = var_stack.mean(dim=0)
         total_var = epistemic_var + aleatoric_var
 

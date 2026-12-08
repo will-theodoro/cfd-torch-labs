@@ -148,16 +148,28 @@ def evaluate_uq_calibration(
     aleatoric_std: torch.Tensor,
     b_ref: torch.Tensor,
 ) -> dict[str, float]:
-    """Evaluate probabilistic calibration and sharpness of UQ TBNN predictions."""
+    """Evaluate probabilistic calibration on the 5 independent components of traceless symmetric b.
+
+    Evaluates coverage and Gaussian NLL exclusively on the 5 linearly independent entries
+    ``(b_11, b_22, b_12, b_13, b_23)`` to avoid duplicating symmetric off-diagonals and the
+    redundant zero-trace entry ``b_33 = -(b_11 + b_22)``.
+    """
     err = (b_mean - b_ref).detach().cpu().numpy()
     std_tot = np.maximum(total_std.detach().cpu().numpy(), 1e-8)
     std_epi = epistemic_std.detach().cpu().numpy()
     std_alea = aleatoric_std.detach().cpu().numpy()
 
-    z = np.abs(err) / std_tot
+    ind_rows = (0, 1, 0, 0, 1)
+    ind_cols = (0, 1, 1, 2, 2)
+    err_ind = err[..., ind_rows, ind_cols]
+    std_ind = std_tot[..., ind_rows, ind_cols]
+    epi_ind = std_epi[..., ind_rows, ind_cols]
+    alea_ind = std_alea[..., ind_rows, ind_cols]
+
+    z = np.abs(err_ind) / std_ind
     cov_68 = float(np.mean(z <= 1.0))
     cov_95 = float(np.mean(z <= 1.959964))
-    nll = float(np.mean(0.5 * (np.log(2.0 * np.pi * std_tot**2) + (err / std_tot) ** 2)))
+    nll = float(np.mean(0.5 * (np.log(2.0 * np.pi * std_ind**2) + (err_ind / std_ind) ** 2)))
 
     # Cellwise correlation between Frobenius error and total predictive uncertainty
     cell_err = np.sqrt(np.sum(err**2, axis=(-2, -1)))
@@ -171,8 +183,8 @@ def evaluate_uq_calibration(
         "gaussian_nll": nll,
         "coverage_68pct": cov_68,
         "coverage_95pct": cov_95,
-        "mean_total_std": float(np.mean(std_tot)),
-        "mean_epistemic_std": float(np.mean(std_epi)),
-        "mean_aleatoric_std": float(np.mean(std_alea)),
+        "mean_total_std": float(np.mean(std_ind)),
+        "mean_epistemic_std": float(np.mean(epi_ind)),
+        "mean_aleatoric_std": float(np.mean(alea_ind)),
         "error_uncertainty_corr": corr,
     }

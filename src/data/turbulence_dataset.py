@@ -129,8 +129,8 @@ def generate_synthetic_square_duct_case(
         Pope (1975) strain/rotation invariants and Wu (2018) pressure/TKE gradient effects.
     """
     rng = np.random.default_rng(seed + int(round(reynolds)))
-    margin = 1.0 / (grid_size + 1)
-    axis = np.linspace(-1.0 + margin, 1.0 - margin, grid_size, dtype=np.float64)
+    # Wall-aligned grid [-1, 1]^2 so array boundary nodes coincide exactly with no-slip walls
+    axis = np.linspace(-1.0, 1.0, grid_size, dtype=np.float64)
     yy, zz = np.meshgrid(axis, axis, indexing="ij")
     dy = float(axis[1] - axis[0])
     dz = dy
@@ -191,7 +191,7 @@ def generate_synthetic_square_duct_case(
 
     s_t, r_t = decompose_velocity_gradient(grad_t, enforce_traceless_s=True)
     s_hat, r_hat = nondimensionalize_strain_rotation(
-        s_t, r_t, k_t, eps_t, scaling="ling2016", max_norm=6.0
+        s_t, r_t, k_t, eps_t, scaling="ling2016", max_norm=10.0
     )
     a_p, a_k = nondimensionalize_pressure_tke_gradients(
         grad_p_t, grad_k_t, k_t, eps_t, u_mean=u_mean_t, grad_u=grad_t

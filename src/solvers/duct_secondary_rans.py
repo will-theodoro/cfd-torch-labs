@@ -1,25 +1,38 @@
-"""PyTorch a posteriori 2D square-duct secondary-flow RANS solver (vorticity-streamfunction).
+"""PyTorch 2D square-duct secondary-flow RANS solver (vorticity-streamfunction).
 
-Propagates predicted Reynolds stress anisotropy b_ij into the steady, fully-developed
-cross-sectional RANS equations on (y, z) in [-h, h]^2 to verify whether a turbulence
-closure reproduces Prandtl's 8 corner secondary vortices of the second kind:
+Solves the steady, fully-developed cross-sectional RANS vorticity-streamfunction
+equations on (y, z) in [-h, h]^2 using the Wu, Xiao & Paterson (2018) implicit/explicit
+Reynolds-stress decomposition (avoiding double counting of the linear eddy viscosity):
 
-    V dOmega/dy + W dOmega/dz = div(nu_eff * grad(Omega)) + S_Omega(b, k)
+    V dOmega/dy + W dOmega/dz = div((nu + nu_t^eff) * grad(Omega)) + S_Omega(b_nonlinear, k)
     nabla^2 Psi = -Omega,       Psi = 0 on walls
     V = dPsi/dz,  W = -dPsi/dy,  V = W = 0 on walls
 
-where the anisotropic turbulent vorticity source is:
-    S_Omega = d^2/(dy dz)[2k (b_22 - b_33)] + (d^2/dz^2 - d^2/dy^2)[2k b_23].
+where the explicit turbulent vorticity source uses ONLY the nonlinear anisotropy b_perp:
+    b = b_lin + b_perp,     b_lin = -(nu_t^eff / k) * S
+    S_Omega(b_perp, k) = d^2/(dy dz)[2k (b_perp_22 - b_perp_33)]
+                       + (d^2/dz^2 - d^2/dy^2)[2k b_perp_23].
+
+When ``b_perp = 0`` (any linear Boussinesq eddy-viscosity model), S_Omega == 0 and the
+exact steady solution is V = W = Psi = Omega = 0. An optional ``closure_fn`` enables
+full two-way iterative a posteriori coupling where b_perp and nu_t^eff are re-evaluated
+from the evolving cross-stream velocity field (V, W).
 """
 
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 import torch
+
+ClosureCallback = Callable[
+    [torch.Tensor, torch.Tensor],
+    tuple[torch.Tensor, torch.Tensor | None],
+]
 
 
 @dataclass
@@ -30,10 +43,12 @@ class SecondaryFlowSolution:
     omega: np.ndarray  # (ny, nz) longitudinal vorticity Omega_x
     v_mean: np.ndarray  # (ny, nz) transverse velocity V = dPsi/dz
     w_mean: np.ndarray  # (ny, nz) transverse velocity W = -dPsi/dy
-    source: np.ndarray  # (ny, nz) turbulent vorticity source S_Omega
+    source: np.ndarray  # (ny, nz) explicit nonlinear vorticity source S_Omega
     iterations: int
-    final_rel_change: float
+    final_rel_change: float  # normalized discrete PDE residual ||R||_2 / ||S||_2
     converged: bool
+    final_pde_residual: float = 0.0
+    coupled_closure_updates: int = 0
 
 
 def _dst1_1d(x: torch.Tensor, dim: int) -> torch.Tensor:
@@ -55,14 +70,6 @@ def solve_poisson_dirichlet_2d(
     """Solve 5-point discrete Poisson equation nabla_h^2 u = rhs_interior with u=0 on boundary.
 
     Uses exact 2D DST-I spectral diagonalization in O(N^2 log N) time on CPU or CUDA.
-
-    Args:
-        rhs_interior: Interior right-hand side tensor of shape (ny - 2, nz - 2).
-        dy: Grid spacing along axis 0 (y).
-        dz: Grid spacing along axis 1 (z).
-
-    Returns:
-        Full grid tensor u of shape (ny, nz) with exact zero Dirichlet boundary values.
     """
     my, mz = rhs_interior.shape
     device = rhs_interior.device
@@ -86,21 +93,21 @@ def solve_poisson_dirichlet_2d(
 
 
 def compute_vorticity_source_torch(
-    b_grid: torch.Tensor,
+    b_nonlinear_grid: torch.Tensor,
     k_grid: torch.Tensor,
     dy: float,
     dz: float,
 ) -> torch.Tensor:
     """Compute S_Omega = d^2/(dy dz)[2k(b_22 - b_33)] + (d^2/dz^2 - d^2/dy^2)[2k b_23].
 
-    Uses 2nd-order central differences on the interior (1:-1, 1:-1) and sets wall
-    values to zero (fluctuations vanish at no-slip walls).
+    Expects the nonlinear anisotropy tensor ``b_nonlinear_grid`` (or full ``b`` only when
+    ``nu_t_grid is None``). Uses 2nd-order central differences on the interior (1:-1, 1:-1)
+    and sets wall values to zero (fluctuations vanish at no-slip walls).
     """
-    normal_diff = 2.0 * k_grid * (b_grid[:, :, 1, 1] - b_grid[:, :, 2, 2])
-    shear_yz = 2.0 * k_grid * b_grid[:, :, 1, 2]
+    normal_diff = 2.0 * k_grid * (b_nonlinear_grid[:, :, 1, 1] - b_nonlinear_grid[:, :, 2, 2])
+    shear_yz = 2.0 * k_grid * b_nonlinear_grid[:, :, 1, 2]
 
     source = torch.zeros_like(k_grid)
-    # Mixed derivative d^2 f / (dy dz) at (i, j)
     d2_dydz = (
         normal_diff[2:, 2:]
         - normal_diff[2:, :-2]
@@ -115,6 +122,16 @@ def compute_vorticity_source_torch(
     return source
 
 
+def _face_viscosities(
+    nu_eff: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    nu_yp = 0.5 * (nu_eff[1:-1, 1:-1] + nu_eff[2:, 1:-1])
+    nu_ym = 0.5 * (nu_eff[1:-1, 1:-1] + nu_eff[:-2, 1:-1])
+    nu_zp = 0.5 * (nu_eff[1:-1, 1:-1] + nu_eff[1:-1, 2:])
+    nu_zm = 0.5 * (nu_eff[1:-1, 1:-1] + nu_eff[1:-1, :-2])
+    return nu_yp, nu_ym, nu_zp, nu_zm
+
+
 def solve_duct_secondary_flow(
     b_grid: np.ndarray | torch.Tensor,
     k_grid: np.ndarray | torch.Tensor,
@@ -122,26 +139,35 @@ def solve_duct_secondary_flow(
     dz: float,
     nu: float,
     nu_t_grid: np.ndarray | torch.Tensor | None = None,
-    max_iter: int = 2500,
-    tol: float = 1.0e-6,
+    max_iter: int = 4000,
+    tol: float = 1.0e-5,
     cfl: float = 0.45,
     wall_relax: float = 0.4,
     device: torch.device | None = None,
+    closure_fn: ClosureCallback | None = None,
+    closure_update_every: int = 25,
 ) -> SecondaryFlowSolution:
-    """Solve steady 2D square-duct secondary flow driven by anisotropy tensor b_ij.
+    """Solve steady 2D square-duct secondary flow driven by nonlinear anisotropy b_perp.
 
     Args:
-        b_grid: Anisotropy tensor on cross-section grid, shape (ny, nz, 3, 3).
+        b_grid: Nonlinear anisotropy tensor b_perp on cross-section grid, shape (ny, nz, 3, 3),
+            when ``nu_t_grid`` is provided (Wu 2018 implicit/explicit split). Only pass total
+            ``b`` when ``nu_t_grid is None`` to avoid double-counting linear eddy viscosity.
         k_grid: Turbulent kinetic energy on cross-section grid, shape (ny, nz).
         dy, dz: Uniform cross-sectional grid spacing.
         nu: Molecular kinematic viscosity.
         nu_t_grid: Optional effective turbulent eddy viscosity (ny, nz) treated implicitly
-            as part of nu_eff = nu + nu_t (Wu et al. 2018 stabilization).
+            in ``nu_eff = nu + nu_t`` (Wu et al. 2018 stabilization).
         max_iter: Maximum pseudo-time iterations.
-        tol: Relative vorticity update convergence tolerance.
+        tol: Relative discrete steady-state PDE residual tolerance
+            ``||div(nu_eff grad Omega) - (V dOmega/dy + W dOmega/dz) + S_Omega||_2 / ||S_Omega||_2``.
         cfl: Stability safety factor in (0, 0.9].
         wall_relax: Under-relaxation factor for Thom's no-slip wall vorticity BC.
-        device: Torch compute device (defaults to CPU for small 2D grids or provided device).
+        device: Torch compute device.
+        closure_fn: Optional callable ``(v_vel, w_vel) -> (b_perp_grid, nu_t_grid)`` for
+            two-way iterative a posteriori coupling where the closure is re-evaluated as
+            secondary velocities (V, W) evolve.
+        closure_update_every: Iteration cadence for invoking ``closure_fn``.
     """
     dev = device if device is not None else torch.device("cpu")
     dtype = torch.float64
@@ -153,17 +179,12 @@ def solve_duct_secondary_flow(
     ny, nz = k_t.shape
 
     if nu_t_grid is not None:
-        nu_eff = nu + torch.as_tensor(nu_t_grid, device=dev, dtype=dtype).clamp_min(0.0)
+        nu_eff = float(nu) + torch.as_tensor(nu_t_grid, device=dev, dtype=dtype).clamp_min(0.0)
     else:
         nu_eff = torch.full((ny, nz), float(nu), device=dev, dtype=dtype)
 
     source = compute_vorticity_source_torch(b_t, k_t, dy=dy, dz=dz)
-
-    # Harmonic/arithmetic face viscosities for conservative diffusion div(nu_eff grad Omega)
-    nu_yp = 0.5 * (nu_eff[1:-1, 1:-1] + nu_eff[2:, 1:-1])
-    nu_ym = 0.5 * (nu_eff[1:-1, 1:-1] + nu_eff[:-2, 1:-1])
-    nu_zp = 0.5 * (nu_eff[1:-1, 1:-1] + nu_eff[1:-1, 2:])
-    nu_zm = 0.5 * (nu_eff[1:-1, 1:-1] + nu_eff[1:-1, :-2])
+    nu_yp, nu_ym, nu_zp, nu_zm = _face_viscosities(nu_eff)
 
     omega = torch.zeros((ny, nz), device=dev, dtype=dtype)
     psi = torch.zeros((ny, nz), device=dev, dtype=dtype)
@@ -174,8 +195,8 @@ def solve_duct_secondary_flow(
     nu_max = float(nu_eff.max().item())
     dt_diff = (d_min * d_min) / (4.0 * max(nu_max, 1e-12))
 
-    # Zero-source short circuit (e.g. pure Boussinesq with V=W=0 -> exact trivial solution)
-    if float(source.abs().max().item()) < 1e-15:
+    # Zero-source short circuit (e.g., pure linear Boussinesq with b_perp == 0 -> exact V=W=0)
+    if closure_fn is None and float(source.abs().max().item()) < 1e-15:
         return SecondaryFlowSolution(
             psi=psi.cpu().numpy(),
             omega=omega.cpu().numpy(),
@@ -185,13 +206,29 @@ def solve_duct_secondary_flow(
             iterations=0,
             final_rel_change=0.0,
             converged=True,
+            final_pde_residual=0.0,
+            coupled_closure_updates=0,
         )
 
     converged = False
-    rel_change = float("inf")
+    rel_residual = float("inf")
     it = 0
+    closure_updates = 0
+    src_norm = float(torch.linalg.norm(source[1:-1, 1:-1]).item())
 
     for it in range(1, max_iter + 1):
+        if closure_fn is not None and it > 1 and (it - 1) % max(closure_update_every, 1) == 0:
+            b_new, nu_t_new = closure_fn(v_vel, w_vel)
+            b_t = b_new.to(device=dev, dtype=dtype)
+            source = compute_vorticity_source_torch(b_t, k_t, dy=dy, dz=dz)
+            src_norm = float(torch.linalg.norm(source[1:-1, 1:-1]).item())
+            if nu_t_new is not None:
+                nu_eff = float(nu) + nu_t_new.to(device=dev, dtype=dtype).clamp_min(0.0)
+                nu_yp, nu_ym, nu_zp, nu_zm = _face_viscosities(nu_eff)
+                nu_max = float(nu_eff.max().item())
+                dt_diff = (d_min * d_min) / (4.0 * max(nu_max, 1e-12))
+            closure_updates += 1
+
         v_int = v_vel[1:-1, 1:-1]
         w_int = w_vel[1:-1, 1:-1]
         max_vel = float((v_int.abs() + w_int.abs()).max().item())
@@ -226,8 +263,8 @@ def solve_duct_secondary_flow(
             - nu_zm * (omega[1:-1, 1:-1] - omega[1:-1, :-2])
         ) / (dz * dz)
 
-        omega_old_int = omega[1:-1, 1:-1].clone()
-        omega[1:-1, 1:-1] = omega_old_int + dt * (diff_y + diff_z - conv + source[1:-1, 1:-1])
+        rhs = diff_y + diff_z - conv + source[1:-1, 1:-1]
+        omega[1:-1, 1:-1] = omega[1:-1, 1:-1] + dt * rhs
 
         # Exact spectral Poisson solve: nabla^2 Psi = -Omega with Psi = 0 on walls
         psi = solve_poisson_dirichlet_2d(-omega[1:-1, 1:-1], dy=dy, dz=dz)
@@ -237,6 +274,21 @@ def solve_duct_secondary_flow(
         omega_y1 = -2.0 * psi[-2, :] / (dy * dy)
         omega_z0 = -2.0 * psi[:, 1] / (dz * dz)
         omega_z1 = -2.0 * psi[:, -2] / (dz * dz)
+
+        wall_err = max(
+            float(torch.linalg.norm(omega_y0 - omega[0, :]).item()),
+            float(torch.linalg.norm(omega_y1 - omega[-1, :]).item()),
+            float(torch.linalg.norm(omega_z0 - omega[:, 0]).item()),
+            float(torch.linalg.norm(omega_z1 - omega[:, -1]).item()),
+        )
+        wall_scale = max(
+            float(torch.linalg.norm(omega_y0).item()),
+            float(torch.linalg.norm(omega_y1).item()),
+            float(torch.linalg.norm(omega_z0).item()),
+            float(torch.linalg.norm(omega_z1).item()),
+            1e-12,
+        )
+        wall_rel = wall_err / wall_scale
 
         omega[0, :] = (1.0 - wall_relax) * omega[0, :] + wall_relax * omega_y0
         omega[-1, :] = (1.0 - wall_relax) * omega[-1, :] + wall_relax * omega_y1
@@ -249,10 +301,14 @@ def solve_duct_secondary_flow(
         v_vel[1:-1, 1:-1] = (psi[1:-1, 2:] - psi[1:-1, :-2]) / (2.0 * dz)
         w_vel[1:-1, 1:-1] = -(psi[2:, 1:-1] - psi[:-2, 1:-1]) / (2.0 * dy)
 
-        delta = torch.linalg.norm(omega[1:-1, 1:-1] - omega_old_int)
-        denom = torch.linalg.norm(omega[1:-1, 1:-1]).clamp_min(1e-12)
-        rel_change = float((delta / denom).item())
-        if rel_change < tol and it >= 25:
+        # True discrete steady-state PDE residual (dt-independent)
+        rhs_norm = float(torch.linalg.norm(rhs).item())
+        rel_residual = rhs_norm / max(src_norm, 1e-12)
+        if src_norm < 1e-15 and rhs_norm < 1e-15:
+            rel_residual = 0.0
+            converged = True
+            break
+        if rel_residual < tol and wall_rel < max(tol * 10.0, 1e-4) and it >= 25:
             converged = True
             break
 
@@ -263,8 +319,10 @@ def solve_duct_secondary_flow(
         w_mean=w_vel.cpu().numpy(),
         source=source.cpu().numpy(),
         iterations=it,
-        final_rel_change=rel_change,
+        final_rel_change=rel_residual,
         converged=converged,
+        final_pde_residual=rel_residual,
+        coupled_closure_updates=closure_updates,
     )
 
 
@@ -278,25 +336,52 @@ def evaluate_aposteriori_duct_flow(
     dz: float,
     nu: float,
     c_mu: float = 0.09,
-    max_iter: int = 2500,
+    max_iter: int = 4000,
     device: torch.device | None = None,
+    b_nonlinear_pred_grid: np.ndarray | None = None,
+    nu_t_pred_grid: np.ndarray | None = None,
+    closure_fn: ClosureCallback | None = None,
 ) -> tuple[dict[str, Any], dict[str, SecondaryFlowSolution]]:
-    """Run a posteriori RANS secondary-flow propagation for DNS, Boussinesq, and TBNN."""
-    nu_t = c_mu * (np.maximum(k_grid, 1e-12) ** 2) / np.maximum(eps_grid, 1e-12)
+    """Run Wu (2018) implicit/explicit secondary-flow RANS evaluation for Ref, Boussinesq, TBNN.
+
+    Avoids double-counting linear eddy viscosity:
+      - Reference: implicit ``nu_t_ref = C_mu * k^2 / eps`` + explicit ``b_perp_ref = b_ref - b_bous``
+      - Boussinesq: implicit ``nu_t_ref = C_mu * k^2 / eps`` + explicit ``b_perp_bous = 0`` (exact V=W=0)
+      - TBNN: implicit ``nu_t_pred`` (or ``nu_t_ref``) + explicit ``b_perp_pred``
+        (``b_nonlinear_pred_grid`` when provided, else ``b_pred - b_bous``).
+    """
+    nu_t_ref = c_mu * (np.maximum(k_grid, 1e-12) ** 2) / np.maximum(eps_grid, 1e-12)
+
+    b_perp_ref = b_ref_grid - b_boussinesq_grid
+    b_perp_bous = np.zeros_like(b_boussinesq_grid)
+    if b_nonlinear_pred_grid is not None:
+        b_perp_tbnn = b_nonlinear_pred_grid
+        nu_t_tbnn = nu_t_pred_grid if nu_t_pred_grid is not None else nu_t_ref
+    else:
+        b_perp_tbnn = b_pred_grid - b_boussinesq_grid
+        nu_t_tbnn = nu_t_ref
 
     sol_ref = solve_duct_secondary_flow(
-        b_ref_grid, k_grid, dy=dy, dz=dz, nu=nu, nu_t_grid=nu_t, max_iter=max_iter, device=device
+        b_perp_ref, k_grid, dy=dy, dz=dz, nu=nu, nu_t_grid=nu_t_ref, max_iter=max_iter, device=device
     )
     sol_tbnn = solve_duct_secondary_flow(
-        b_pred_grid, k_grid, dy=dy, dz=dz, nu=nu, nu_t_grid=nu_t, max_iter=max_iter, device=device
-    )
-    sol_bous = solve_duct_secondary_flow(
-        b_boussinesq_grid,
+        b_perp_tbnn,
         k_grid,
         dy=dy,
         dz=dz,
         nu=nu,
-        nu_t_grid=nu_t,
+        nu_t_grid=nu_t_tbnn,
+        max_iter=max_iter,
+        device=device,
+        closure_fn=closure_fn,
+    )
+    sol_bous = solve_duct_secondary_flow(
+        b_perp_bous,
+        k_grid,
+        dy=dy,
+        dz=dz,
+        nu=nu,
+        nu_t_grid=nu_t_ref,
         max_iter=max_iter,
         device=device,
     )
@@ -310,6 +395,7 @@ def evaluate_aposteriori_duct_flow(
         return float(np.linalg.norm(pred - ref) / max(denom, 1e-12))
 
     metrics: dict[str, Any] = {
+        "coupling_mode": "two_way_coupled" if closure_fn is not None else "wu2018_implicit_explicit",
         "tbnn_v_rel_l2": _rel_l2(sol_tbnn.v_mean, sol_ref.v_mean),
         "tbnn_w_rel_l2": _rel_l2(sol_tbnn.w_mean, sol_ref.w_mean),
         "tbnn_speed_rel_l2": _rel_l2(speed_tbnn, speed_ref),
@@ -330,6 +416,11 @@ def evaluate_aposteriori_duct_flow(
             "ref": sol_ref.iterations,
             "tbnn": sol_tbnn.iterations,
             "boussinesq": sol_bous.iterations,
+        },
+        "solver_pde_residual": {
+            "ref": sol_ref.final_pde_residual,
+            "tbnn": sol_tbnn.final_pde_residual,
+            "boussinesq": sol_bous.final_pde_residual,
         },
     }
     solutions = {"ref": sol_ref, "tbnn": sol_tbnn, "boussinesq": sol_bous}
