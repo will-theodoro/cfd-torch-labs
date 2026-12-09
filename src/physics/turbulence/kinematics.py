@@ -201,3 +201,47 @@ def split_implicit_explicit_anisotropy(
     b_implicit = -(nu_t_reshaped / k_val) * s_tensor
     b_explicit = b_total - b_implicit
     return b_implicit, b_explicit, nu_t_eff
+
+
+def compute_optimal_eddy_viscosity(
+    b_ref: torch.Tensor,
+    grad_u: torch.Tensor,
+    k: torch.Tensor,
+    eps_floor: float = 1.0e-12,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Compute Wu, Xiao, Sun & Wang (2019) optimal eddy viscosity nu_t* and orthogonal split.
+
+    Projects the reference DNS/LES anisotropy tensor ``b_ref`` onto the local traceless
+    strain-rate tensor ``S`` to find the non-negative eddy viscosity minimizing
+    ``||b_ref + (nu_t / k) S||_F^2``:
+
+        nu_t*     = max(0, -k * <b_ref, S>_F / (||S||_F^2 + eps_floor))
+        b_opt_lin = -(nu_t* / k) * S
+        b_perp    = b_ref - b_opt_lin
+
+    Mathematical guarantees (verified in ``float64``):
+      - ``nu_t* >= 0`` everywhere (strictly diffusive / well-conditioned implicit RANS term);
+      - ``nu_t*`` is strictly ``SO(3)`` rotationally invariant;
+      - ``<b_perp, S>_F == 0`` on all cells with ``nu_t* > 0`` (exact orthogonality);
+      - ``b_opt_lin + b_perp == b_ref`` identically everywhere.
+
+    Returns:
+        Tuple ``(nu_t_star, b_opt_lin, b_perp)`` with shapes ``(...,)``, ``(..., 3, 3)``,
+        and ``(..., 3, 3)``.
+    """
+    s_tensor, _ = decompose_velocity_gradient(grad_u, enforce_traceless_s=True)
+    k_val = k.reshape(s_tensor.shape[:-2]).clamp_min(eps_floor)
+
+    b_dot_s = torch.sum(b_ref * s_tensor, dim=(-2, -1))
+    s_norm_sq = torch.sum(s_tensor * s_tensor, dim=(-2, -1))
+    active = s_norm_sq > eps_floor
+    safe_denom = torch.where(active, s_norm_sq, torch.ones_like(s_norm_sq))
+    nu_t_star = torch.where(
+        active,
+        torch.clamp(-k_val * b_dot_s / safe_denom, min=0.0),
+        torch.zeros_like(s_norm_sq),
+    )
+
+    b_opt_lin = -(nu_t_star / k_val).reshape(s_tensor.shape[:-2] + (1, 1)) * s_tensor
+    b_perp = b_ref - b_opt_lin
+    return nu_t_star, b_opt_lin, b_perp

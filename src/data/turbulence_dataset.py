@@ -43,10 +43,69 @@ class TurbulenceCase:
     nu: float | None = None  # kinematic viscosity (used by a posteriori solver)
     coords: np.ndarray | None = None  # optional (N, 2) or (N, 3) spatial coordinates
     grid_shape: tuple[int, int] | None = None  # optional (ny, nz) for 2D duct cross-sections
+    geometry: str = "unknown"  # physical flow family (e.g., square_duct, periodic_hills, ...)
+    wall_dist: np.ndarray | None = None  # optional (N,) wall distance d_w
 
     @property
     def n_points(self) -> int:
         return int(self.grad_u.shape[0])
+
+
+def validate_physical_split(
+    train_cases: list[TurbulenceCase],
+    val_cases: list[TurbulenceCase],
+    test_cases: list[TurbulenceCase],
+    protocol: str = "leave_re_out",
+) -> None:
+    """Validate strictly physical dataset splits without leakage across train/val/test.
+
+    Args:
+        protocol: ``"leave_re_out"`` forbids case-name overlap between splits;
+            ``"leave_geometry_out"`` additionally forbids ANY test geometry family from
+            appearing in ``train_cases`` or ``val_cases``.
+    """
+    if protocol not in ("leave_re_out", "leave_geometry_out"):
+        raise ValueError(
+            f"Unknown split_protocol {protocol!r}. Expected 'leave_re_out' or 'leave_geometry_out'."
+        )
+    train_names = {c.name for c in train_cases}
+    val_names = {c.name for c in val_cases}
+    test_names = {c.name for c in test_cases}
+
+    if train_names & test_names:
+        raise ValueError(f"Case leakage detected between train and test: {sorted(train_names & test_names)}")
+    if val_names & test_names:
+        raise ValueError(f"Case leakage detected between val and test: {sorted(val_names & test_names)}")
+    if train_names & val_names:
+        raise ValueError(f"Case leakage detected between train and val: {sorted(train_names & val_names)}")
+
+    if protocol == "leave_geometry_out":
+        train_geoms = {c.geometry for c in train_cases}
+        val_geoms = {c.geometry for c in val_cases}
+        test_geoms = {c.geometry for c in test_cases}
+        if "unknown" in test_geoms:
+            raise ValueError(
+                "leave_geometry_out requires every test case to carry a valid geometry label."
+            )
+        overlap_train = train_geoms & test_geoms
+        overlap_val = val_geoms & test_geoms
+        if overlap_train or overlap_val:
+            raise ValueError(
+                "Leave-Geometry-Out violation: test geometries "
+                f"{sorted(overlap_train | overlap_val)} also appear in train/val splits."
+            )
+
+
+def compute_geometry_sample_weights(cases: list[TurbulenceCase]) -> torch.Tensor:
+    """Compute per-cell inverse-geometry-frequency weights so every geometry contributes equally."""
+    counts_by_geom: dict[str, int] = {}
+    for c in cases:
+        counts_by_geom[c.geometry] = counts_by_geom.get(c.geometry, 0) + c.n_points
+    weights_list: list[np.ndarray] = []
+    for c in cases:
+        w = 1.0 / max(counts_by_geom[c.geometry], 1)
+        weights_list.append(np.full(c.n_points, w, dtype=np.float64))
+    return torch.tensor(np.concatenate(weights_list, axis=0), dtype=torch.float64)
 
 
 def load_npz_case(
@@ -98,6 +157,16 @@ def load_npz_case(
             else 0.0
         )
         name = str(data["name"].item()) if "name" in data else npz_path.stem
+        geometry = (
+            str(data["geometry"].item())
+            if "geometry" in data
+            else npz_path.parent.name or "unknown"
+        )
+        wall_dist = (
+            np.asarray(data["wall_dist"], dtype=np.float64).ravel()
+            if "wall_dist" in data
+            else None
+        )
 
     return TurbulenceCase(
         name=name,
@@ -112,6 +181,8 @@ def load_npz_case(
         nu=nu,
         coords=coords,
         grid_shape=grid_shape,
+        geometry=geometry,
+        wall_dist=wall_dist,
     )
 
 
@@ -236,6 +307,7 @@ def generate_synthetic_square_duct_case(
         nu=nu,
         coords=coords,
         grid_shape=(grid_size, grid_size),
+        geometry="square_duct",
     )
 
 

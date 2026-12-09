@@ -1,0 +1,13 @@
+# @package _global_
+# Gen 2b — Wu et al. (2019) Optimal Eddy-Viscosity TBNN on Leave-Geometry-Out Periodic Hills
+defaults:
+  - /dataset: mcconkey_lgo_periodic_hills
+  - /features: wu2018_wu47
+  - /model: wu2019_optimal_nut
+  - /training: tbnn_mcconkey_multigeom
+  - _self_
+
+experiment_name: "gen2b_wu2019_optimal_nut_lgo_hills"
+seed: 42
+deterministic: false
+output_root: "outputs/runs"
