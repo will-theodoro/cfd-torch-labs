@@ -33,8 +33,10 @@ from src.physics.turbulence.kinematics import (
     decompose_velocity_gradient,
     effective_eddy_viscosity_from_g1,
     nondimensionalize_strain_rotation,
+    split_implicit_explicit_anisotropy,
 )
 from src.physics.turbulence.pope_basis import compute_pope_tensor_basis
+from src.physics.turbulence.realizability import project_realizable
 from src.physics.turbulence.wu2018_invariants import (
     compute_wu2018_invariants,
     nondimensionalize_pressure_tke_gradients,
@@ -45,7 +47,13 @@ from src.solvers.duct_secondary_rans import (
     solve_duct_secondary_flow,
 )
 from src.tbnn_config import tbnn_config_from_dict
-from src.tbnn_pipeline import _load_split_cases, build_tbnn_model, train_tbnn
+from src.tbnn_pipeline import (
+    CoupledDuctClosureContext,
+    _load_split_cases,
+    _make_coupled_duct_closure,
+    build_tbnn_model,
+    train_tbnn,
+)
 from train import compute_total_loss
 from train import train as train_pinn
 
@@ -463,4 +471,158 @@ def test_kaggle_cli_v2_auth_and_mcconkey_csv_pair_ingestion(
     assert case.reynolds == 2000.0
     assert case.grad_p is not None and case.grad_k is not None and case.u_mean is not None
     assert case.grid_shape == (2, 2)
+
+
+def test_split_implicit_explicit_conserves_stress_for_antidiffusive_g1() -> None:
+    """Verify exact stress conservation b_imp + b_exp == b_total even when g^(1) > 0."""
+    rng = np.random.default_rng(77)
+    n = 16
+    grad_u = torch.tensor(rng.normal(size=(n, 3, 3)), dtype=torch.float64)
+    k = torch.tensor(rng.uniform(0.01, 0.5, size=(n,)), dtype=torch.float64)
+    eps = torch.tensor(rng.uniform(0.005, 0.4, size=(n,)), dtype=torch.float64)
+    # Mix diffusive (g1 < 0), neutral (g1 == 0), and antidiffusive (g1 > 0) cells
+    g1 = torch.tensor(
+        [-0.25, -0.09, -0.02, 0.0, 0.05, 0.18, 0.40, -0.15] * 2,
+        dtype=torch.float64,
+    )
+    coeffs = torch.tensor(rng.normal(scale=0.05, size=(n, 10)), dtype=torch.float64)
+    coeffs[:, 0] = g1
+
+    s_t, r_t = decompose_velocity_gradient(grad_u, enforce_traceless_s=True)
+    for scaling, max_norm in (("ling2016", None), ("ling2016", 6.0), ("wu2018", None)):
+        s_hat, r_hat = nondimensionalize_strain_rotation(
+            s_t, r_t, k, eps, scaling=scaling, max_norm=max_norm
+        )
+        basis = compute_pope_tensor_basis(s_hat, r_hat)
+        b_raw = torch.einsum("ni,nijk->njk", coeffs, basis)
+        b_proj = project_realizable(b_raw)
+
+        for b_tot in (b_raw, b_proj):
+            b_imp, b_exp, nu_t = split_implicit_explicit_anisotropy(
+                b_total=b_tot,
+                g1=g1,
+                grad_u=grad_u,
+                k=k,
+                epsilon=eps,
+                scaling=scaling,
+                max_norm=max_norm,
+            )
+            # 1. Unconditionally non-negative effective eddy viscosity
+            assert torch.all(nu_t >= 0.0)
+            # 2. Exact conservation b_imp + b_exp == b_total everywhere
+            assert torch.allclose(b_imp + b_exp, b_tot, atol=1e-13)
+            # 3. Exact identity b_imp == -(nu_t / k) * S everywhere
+            expected_imp = -(nu_t / k).reshape(n, 1, 1) * s_t
+            assert torch.allclose(b_imp, expected_imp, atol=1e-13)
+            # 4. Antidiffusive cells (g1 > 0): nu_t == 0, b_imp == 0, full stress moves to b_exp
+            anti = g1 > 0.0
+            assert torch.all(nu_t[anti] == 0.0)
+            assert torch.all(b_imp[anti] == 0.0)
+            assert torch.allclose(b_exp[anti], b_tot[anti], atol=1e-13)
+            # 5. Diffusive cells (g1 <= 0): b_imp == g1 * T^(1)
+            diff = g1 <= 0.0
+            assert torch.allclose(
+                b_imp[diff], g1[diff].reshape(-1, 1, 1) * basis[diff, 0], atol=1e-13
+            )
+
+
+def test_two_way_coupled_duct_closure_with_real_trained_tbnn(tmp_path: Path) -> None:
+    """Verify real (non-mock) trained TBNN model works end-to-end inside two-way DST coupling."""
+    cfg = tbnn_config_from_dict(
+        {
+            "experiment_name": "audit_real_coupled_tbnn",
+            "seed": 19,
+            "dataset": {
+                "source": "synthetic_duct",
+                "train_reynolds": [1800.0, 2400.0],
+                "val_reynolds": [2200.0],
+                "test_reynolds": [2000.0],
+                "synthetic_grid_size": 12,
+            },
+            "features": {
+                "scaling": "wu2018",
+                "invariant_set": "wu47",
+                "invariant_norm": "signed_log",
+                "max_norm": None,
+            },
+            "model": {
+                "name": "residual_tbnn",
+                "hidden_dim": 16,
+                "num_blocks": 2,
+                "activation": "silu",
+            },
+            "training": {
+                "epochs": 2,
+                "batch_size": 32,
+                "run_aposteriori_solver": False,
+                "log_every": 2,
+            },
+        }
+    )
+    run_dir = tmp_path / "run_coupled"
+    train_tbnn(cfg, device_str="cpu", run_dir=run_dir, skip_eval=True)
+
+    payload = torch.load(run_dir / "checkpoints" / "best.pt", map_location="cpu", weights_only=True)
+    model = build_tbnn_model(cfg).to(dtype=torch.float32)
+    model.load_state_dict(payload["model_state_dict"])
+    model.eval()
+
+    case = generate_synthetic_square_duct_case(2000.0, grid_size=12, seed=23)
+    assert case.grid_shape is not None and case.nu is not None
+    assert case.grad_p is not None and case.grad_k is not None and case.u_mean is not None
+    ny, nz = case.grid_shape
+    y_grid = case.coords[:, 0].reshape(ny, nz)
+    z_grid = case.coords[:, 1].reshape(ny, nz)
+    dy = float(np.mean(np.diff(y_grid[:, 0])))
+    dz = float(np.mean(np.diff(z_grid[0, :])))
+
+    ctx = CoupledDuctClosureContext(
+        base_grad_u=torch.tensor(case.grad_u, dtype=torch.float64).reshape(ny, nz, 3, 3),
+        k_f64=torch.tensor(case.k, dtype=torch.float64),
+        eps_f64=torch.tensor(case.epsilon, dtype=torch.float64),
+        grad_p_f64=torch.tensor(case.grad_p, dtype=torch.float64),
+        grad_k_f64=torch.tensor(case.grad_k, dtype=torch.float64),
+        base_u_mean=torch.tensor(case.u_mean, dtype=torch.float64).reshape(ny, nz, 3),
+        dy=dy,
+        dz=dz,
+        ny=ny,
+        nz=nz,
+        device=torch.device("cpu"),
+        dtype=torch.float32,
+    )
+    closure_fn = _make_coupled_duct_closure(
+        model=model,
+        cfg=cfg,
+        feature_stats=payload["feature_stats"],
+        ctx=ctx,
+    )
+
+    # Evaluate initial closure and run two-way coupled solve
+    v0 = torch.zeros((ny, nz), dtype=torch.float64)
+    w0 = torch.zeros((ny, nz), dtype=torch.float64)
+    b_exp0, nu_t0 = closure_fn(v0, w0)
+    assert b_exp0.shape == (ny, nz, 3, 3)
+    assert nu_t0.shape == (ny, nz)
+    assert torch.all(torch.isfinite(b_exp0))
+    assert torch.all(torch.isfinite(nu_t0))
+    assert torch.all(nu_t0 >= 0.0)
+
+    sol = solve_duct_secondary_flow(
+        b_grid=b_exp0,
+        k_grid=case.k.reshape(ny, nz),
+        dy=dy,
+        dz=dz,
+        nu=case.nu,
+        nu_t_grid=nu_t0,
+        max_iter=120,
+        tol=1e-5,
+        closure_fn=closure_fn,
+        closure_update_every=20,
+    )
+    assert sol.coupled_closure_updates >= 1
+    assert np.all(np.isfinite(sol.v_mean))
+    assert np.all(np.isfinite(sol.w_mean))
+    assert np.all(sol.v_mean[0, :] == 0.0) and np.all(sol.v_mean[-1, :] == 0.0)
+    assert np.all(sol.w_mean[:, 0] == 0.0) and np.all(sol.w_mean[:, -1] == 0.0)
+
 

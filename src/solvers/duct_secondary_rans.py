@@ -146,6 +146,7 @@ def solve_duct_secondary_flow(
     device: torch.device | None = None,
     closure_fn: ClosureCallback | None = None,
     closure_update_every: int = 25,
+    check_every: int = 10,
 ) -> SecondaryFlowSolution:
     """Solve steady 2D square-duct secondary flow driven by nonlinear anisotropy b_perp.
 
@@ -168,6 +169,7 @@ def solve_duct_secondary_flow(
             two-way iterative a posteriori coupling where the closure is re-evaluated as
             secondary velocities (V, W) evolve.
         closure_update_every: Iteration cadence for invoking ``closure_fn``.
+        check_every: Iteration cadence for host-side convergence checks (reduces GPU syncs).
     """
     dev = device if device is not None else torch.device("cpu")
     dtype = torch.float64
@@ -192,8 +194,7 @@ def solve_duct_secondary_flow(
     w_vel = torch.zeros((ny, nz), device=dev, dtype=dtype)
 
     d_min = min(dy, dz)
-    nu_max = float(nu_eff.max().item())
-    dt_diff = (d_min * d_min) / (4.0 * max(nu_max, 1e-12))
+    dt_diff_t = (d_min * d_min) / (4.0 * nu_eff.max().clamp_min(1e-12))
 
     # Zero-source short circuit (e.g., pure linear Boussinesq with b_perp == 0 -> exact V=W=0)
     if closure_fn is None and float(source.abs().max().item()) < 1e-15:
@@ -215,6 +216,7 @@ def solve_duct_secondary_flow(
     it = 0
     closure_updates = 0
     src_norm = float(torch.linalg.norm(source[1:-1, 1:-1]).item())
+    check_cadence = max(int(check_every), 1)
 
     for it in range(1, max_iter + 1):
         if closure_fn is not None and it > 1 and (it - 1) % max(closure_update_every, 1) == 0:
@@ -225,15 +227,14 @@ def solve_duct_secondary_flow(
             if nu_t_new is not None:
                 nu_eff = float(nu) + nu_t_new.to(device=dev, dtype=dtype).clamp_min(0.0)
                 nu_yp, nu_ym, nu_zp, nu_zm = _face_viscosities(nu_eff)
-                nu_max = float(nu_eff.max().item())
-                dt_diff = (d_min * d_min) / (4.0 * max(nu_max, 1e-12))
+                dt_diff_t = (d_min * d_min) / (4.0 * nu_eff.max().clamp_min(1e-12))
             closure_updates += 1
 
         v_int = v_vel[1:-1, 1:-1]
         w_int = w_vel[1:-1, 1:-1]
-        max_vel = float((v_int.abs() + w_int.abs()).max().item())
-        dt_adv = d_min / (max_vel + 1e-12)
-        dt = cfl * min(dt_diff, dt_adv)
+        # Compute adaptive pseudo-time step entirely on-device (no per-step GPU->CPU sync)
+        dt_adv_t = d_min / ((v_int.abs() + w_int.abs()).max() + 1e-12)
+        dt = cfl * torch.minimum(dt_diff_t, dt_adv_t)
 
         # 1st-order upwind convection V dOmega/dy + W dOmega/dz
         v_pos = torch.clamp(v_int, min=0.0)
@@ -275,20 +276,26 @@ def solve_duct_secondary_flow(
         omega_z0 = -2.0 * psi[:, 1] / (dz * dz)
         omega_z1 = -2.0 * psi[:, -2] / (dz * dz)
 
-        wall_err = max(
-            float(torch.linalg.norm(omega_y0 - omega[0, :]).item()),
-            float(torch.linalg.norm(omega_y1 - omega[-1, :]).item()),
-            float(torch.linalg.norm(omega_z0 - omega[:, 0]).item()),
-            float(torch.linalg.norm(omega_z1 - omega[:, -1]).item()),
-        )
-        wall_scale = max(
-            float(torch.linalg.norm(omega_y0).item()),
-            float(torch.linalg.norm(omega_y1).item()),
-            float(torch.linalg.norm(omega_z0).item()),
-            float(torch.linalg.norm(omega_z1).item()),
-            1e-12,
-        )
-        wall_rel = wall_err / wall_scale
+        should_check = (it % check_cadence == 0) or (it == max_iter) or (it == 25)
+        wall_err_t: torch.Tensor | None = None
+        wall_scale_t: torch.Tensor | None = None
+        if should_check:
+            wall_err_t = torch.stack(
+                [
+                    torch.linalg.norm(omega_y0 - omega[0, :]),
+                    torch.linalg.norm(omega_y1 - omega[-1, :]),
+                    torch.linalg.norm(omega_z0 - omega[:, 0]),
+                    torch.linalg.norm(omega_z1 - omega[:, -1]),
+                ]
+            ).max()
+            wall_scale_t = torch.stack(
+                [
+                    torch.linalg.norm(omega_y0),
+                    torch.linalg.norm(omega_y1),
+                    torch.linalg.norm(omega_z0),
+                    torch.linalg.norm(omega_z1),
+                ]
+            ).max().clamp_min(1e-12)
 
         omega[0, :] = (1.0 - wall_relax) * omega[0, :] + wall_relax * omega_y0
         omega[-1, :] = (1.0 - wall_relax) * omega[-1, :] + wall_relax * omega_y1
@@ -301,16 +308,22 @@ def solve_duct_secondary_flow(
         v_vel[1:-1, 1:-1] = (psi[1:-1, 2:] - psi[1:-1, :-2]) / (2.0 * dz)
         w_vel[1:-1, 1:-1] = -(psi[2:, 1:-1] - psi[:-2, 1:-1]) / (2.0 * dy)
 
-        # True discrete steady-state PDE residual (dt-independent)
-        rhs_norm = float(torch.linalg.norm(rhs).item())
-        rel_residual = rhs_norm / max(src_norm, 1e-12)
-        if src_norm < 1e-15 and rhs_norm < 1e-15:
-            rel_residual = 0.0
-            converged = True
-            break
-        if rel_residual < tol and wall_rel < max(tol * 10.0, 1e-4) and it >= 25:
-            converged = True
-            break
+        # True discrete steady-state PDE residual (dt-independent), synced in a single batched transfer
+        if should_check:
+            assert wall_err_t is not None and wall_scale_t is not None
+            rhs_norm_t = torch.linalg.norm(rhs)
+            wall_err_v, wall_scale_v, rhs_norm = torch.stack(
+                [wall_err_t, wall_scale_t, rhs_norm_t]
+            ).tolist()
+            wall_rel = wall_err_v / wall_scale_v
+            rel_residual = rhs_norm / max(src_norm, 1e-12)
+            if src_norm < 1e-15 and rhs_norm < 1e-15:
+                rel_residual = 0.0
+                converged = True
+                break
+            if rel_residual < tol and wall_rel < max(tol * 10.0, 1e-4) and it >= 25:
+                converged = True
+                break
 
     return SecondaryFlowSolution(
         psi=psi.cpu().numpy(),
@@ -349,6 +362,13 @@ def evaluate_aposteriori_duct_flow(
       - Boussinesq: implicit ``nu_t_ref = C_mu * k^2 / eps`` + explicit ``b_perp_bous = 0`` (exact V=W=0)
       - TBNN: implicit ``nu_t_pred`` (or ``nu_t_ref``) + explicit ``b_perp_pred``
         (``b_nonlinear_pred_grid`` when provided, else ``b_pred - b_bous``).
+
+    Methodological note:
+        When ``closure_fn`` is provided, the TBNN solution is obtained via two-way iterative
+        re-evaluation of ``(b_perp, nu_t^eff)`` on the evolving ``(V, W)`` field, whereas the
+        reference solution ``sol_ref`` uses the stationary reference anisotropy field ``b_ref``.
+        Consequently, the reported ``tbnn_*_rel_l2`` errors measure the combined effect of
+        constitutive prediction error and two-way coupling discrepancy relative to ``sol_ref``.
     """
     nu_t_ref = c_mu * (np.maximum(k_grid, 1e-12) ** 2) / np.maximum(eps_grid, 1e-12)
 
