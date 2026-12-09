@@ -25,7 +25,7 @@ $$\lambda_1 = \operatorname{tr}(\hat{S}^2) \ge 0, \qquad \lambda_2 = \operatorna
 
 Because every $\lambda_k$ is a matrix trace, $\operatorname{tr}(Q A Q^T) = \operatorname{tr}(A)$ guarantees exact input invariance; and because every $T^{(n)}$ is a tensor polynomial in $\hat{S}, \hat{R}$, it satisfies $T^{(n)}(Q\hat{S}Q^T, Q\hat{R}Q^T) = Q T^{(n)}(\hat{S}, \hat{R}) Q^T$. The linear Boussinesq hypothesis is recovered as the special case $g^{(1)} = -C_\mu \approx -0.09$ and $g^{(2)} = \dots = g^{(10)} = 0$.
 
-In `cfd-torch-labs`, all 5 invariants and 10 basis tensors are implemented in `src/physics/turbulence/pope_basis.py` and verified in `float64` to $< 10^{-11}$ equivariance error (`tests/test_pope_basis.py`).
+In `cfd-torch-labs`, all 5 invariants and 10 basis tensors are implemented in `src/physics/turbulence/pope_basis.py` and verified in `float64` to $< 10^{-11}$ equivariance error (`tests/physics/test_pope_basis.py`).
 
 ## Ling et al. (2016) classical TBNN and its limitations
 
@@ -35,7 +35,7 @@ Ling, Kurzawski, and Templeton (2016) nondimensionalize strain and rotation rate
 
 $$\hat{S} = \frac{k}{\varepsilon}\bar{S}, \qquad \hat{R} = \frac{k}{\varepsilon}\bar{R}.$$
 
-An MLP maps normalized invariants to $g \in \mathbb{R}^{10}$, which is contracted with the 10 basis tensors in the final layer (`LingTBNN` in `src/models/tbnn.py`).
+An MLP maps normalized invariants to $g \in \mathbb{R}^{10}$, which is contracted with the 10 basis tensors in the final layer (`LingTBNN` in `src/models/turbulence/ling2016.py`).
 
 ### 2.2 Practical pathologies identified post-2016
 
@@ -71,7 +71,7 @@ Applying Spencer's (1971) polynomial invariant theory to one trace-free symmetri
 * **24** invariants coupling $\hat{S}$ with pairs of antisymmetric tensors;
 * **5** invariants coupling $\hat{S}$ with all 3 antisymmetric tensors simultaneously.
 
-In `src/physics/turbulence/wu2018_invariants.py`, all 47 traces are verified in `float64` for functional rank 11, $O(3)$ reflection parity (27 even / 20 odd), sample-wise linear independence, and exact $SO(3)$ invariance $< 10^{-11}$ (`tests/test_wu2018_and_uq.py`, `tests/test_audit_fixes.py`).
+In `src/physics/turbulence/wu2018_invariants.py`, all 47 traces are verified in `float64` for functional rank 11, $O(3)$ reflection parity (27 even / 20 odd), sample-wise linear independence, and exact $SO(3)$ invariance $< 10^{-11}$ (`tests/physics/test_wu2018_and_uq.py`, `tests/integration/test_audit_fixes.py`).
 
 ### 3.3 Implicit/explicit stabilization and Boussinesq anchoring
 
@@ -79,7 +79,7 @@ Splitting the linear basis term ($T^{(1)} = \hat{S}$) from the nonlinear terms a
 
 $$\hat{b}_{ij} = \underbrace{-\frac{\nu_t^{\text{eff}}}{k}\bar{S}_{ij}}_{b^{\text{imp}} \text{ (implicit, } \nu_t^{\text{eff}} \ge 0\text{)}} + \underbrace{\left(\hat{b}_{ij} - b^{\text{imp}}_{ij}\right)}_{b^{\text{exp}} \text{ (explicit)}}.$$
 
-In `ResidualTBNN` (`src/models/tbnn.py`), the output head is zero-initialized and added to the Boussinesq anchor $g^{\text{Bous}} = (-C_\mu, 0, \dots, 0)$, so optimization starts exactly from the physically stable Boussinesq equilibrium.
+In `ResidualTBNN` (`src/models/turbulence/wu2018_residual.py`), the output head is zero-initialized and added to the Boussinesq anchor $g^{\text{Bous}} = (-C_\mu, 0, \dots, 0)$, so optimization starts exactly from the physically stable Boussinesq equilibrium.
 
 ## Evolution 2: Differentiable realizability and uncertainty quantification (UQ)
 
@@ -91,7 +91,7 @@ $$\mathcal{L}_{\text{real}}(b) = \frac{1}{N} \sum_{c=1}^{N} \sum_{\alpha=1}^{3} 
 
 ### 4.2 Deep Ensembles and equivariant heteroscedastic variance
 
-To flag out-of-distribution Reynolds numbers or corner regions, `HeteroscedasticTBNN` and `DeepEnsembleTBNN` (`src/models/tbnn_uq.py`) follow Lakshminarayanan et al. (2017) and Geneva & Zabaras (2019). Each ensemble member $m = 1, \dots, M$ predicts an equivariant mean $\mu^{(m)}_b$ and a **rotationally invariant** scalar log-variance $\log \sigma_m^2(\lambda)$, trained via Seitzer et al.'s (2022) **$\beta$-NLL**:
+To flag out-of-distribution Reynolds numbers or corner regions, `HeteroscedasticTBNN` and `DeepEnsembleTBNN` (`src/models/turbulence/uq_ensemble.py`) follow Lakshminarayanan et al. (2017) and Geneva & Zabaras (2019). Each ensemble member $m = 1, \dots, M$ predicts an equivariant mean $\mu^{(m)}_b$ and a **rotationally invariant** scalar log-variance $\log \sigma_m^2(\lambda)$, trained via Seitzer et al.'s (2022) **$\beta$-NLL**:
 
 $$\mathcal{L}_{\beta\text{-NLL}} = \frac{1}{2}\, \operatorname{sg}(\sigma^2)^\beta \left( \ln \sigma^2 + \frac{\|b_{\text{ref}} - \mu_b\|_F^2}{9\sigma^2} \right).$$
 
@@ -113,7 +113,7 @@ The Poisson equation is diagonalized exactly in $O(N^2 \log N)$ via a 2D Type-I 
 
 ### 5.2 Export to OpenFOAM, C++, and Rust
 
-Trained checkpoints export cleanly via `scripts/export_tbnn_openfoam.py` with zero Python runtime dependency:
+Trained checkpoints export cleanly via `scripts/openfoam/export_tbnn_openfoam.py` with zero Python runtime dependency:
 
 * **TorchScript (`tbnn_openfoam.pt`):** self-contained module (including `fvc::grad(U)` transpose, invariants, and realizability projection) for `LibTorch` / `tbnnFoam`;
 * **JSON ABI v1.1 (`tbnn_weights.json`):** portable weights, normalization statistics, ensemble/UQ metadata, and runtime contract for native **C++17** (`cfd-openfoam-tbnn`) and **Rust** (`cfd-kernels-rs`) inference engines.
