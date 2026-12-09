@@ -196,11 +196,12 @@
         alt="A posteriori square-duct secondary flow comparing DNS, Boussinesq, and Wu (2018) 47-invariant Deep Ensemble TBNN"
       >
       <p class="hero-caption">
-        <strong>Square-duct secondary-flow verification (synthetic 2D DST-I solver) &amp; real McConkey et al. (2021) DNS benchmark:</strong>
-        Under Wu (2018) implicit/explicit coupling, linear Boussinesq yields exact V = W = 0 (missing Prandtl's 8 corner vortices),
-        while the SO(3)-equivariant Wu (2018) 47-invariant Deep Ensemble TBNN recovers all 8 corner vortices and achieves
+        <strong>Square-duct secondary-flow verification (synthetic 2D DST-I solver) &amp; real McConkey et al. (2021) DNS/LES benchmarks:</strong>
+        On unseen square-duct DNS (Re = 2000, Leave-Re-Out), the 47-invariant Deep Ensemble TBNN achieves
         <strong>66.8% Frobenius RMSE reduction</strong> (0.6320 → 0.2097), R²(b<sub>22</sub>−b<sub>33</sub>) = 0.6663, and
-        <strong>93.5%</strong> 5-DoF 95% UQ coverage on unseen real McConkey DNS (Re = 2000).
+        <strong>93.5%</strong> 5-DoF 95% UQ coverage. On 100% unseen separated <strong>periodic hills</strong> (Leave-Geometry-Out across 6 flow families),
+        Wu (2019) optimal ν<sub>t</sub><sup>*</sup> TBNN achieves the lowest implicit alignment error (b<sup>opt</sup> RMSE 0.0568) while
+        Deep Ensemble TBNN reaches <strong>28.8% RMSE reduction</strong> (0.2770 → 0.1973) and <strong>83.8%</strong> 5-DoF 95% UQ coverage.
       </p>
     </section>
 
@@ -244,8 +245,8 @@
       <a class="card" href="en/conceitos/02-tbnn-evolucao.html">
         <div>
           <div class="tag">Conceptual Guide 02</div>
-          <h3>TBNN Evolution (Pope → Wu 47 + UQ)</h3>
-          <p>SO(3) equivariance, 47 invariants, differentiable realizability, Deep Ensemble β-NLL UQ, and a posteriori duct RANS.</p>
+          <h3>TBNN Evolution (Pope → Wu 2018/2019 + UQ)</h3>
+          <p>SO(3) equivariance, 47 invariants, Wu (2019) optimal ν<sub>t</sub><sup>*</sup>, differentiable realizability, Deep Ensemble β-NLL UQ, and Leave-Geometry-Out validation.</p>
         </div>
         <div class="cta">Read full guide →</div>
       </a>
@@ -291,8 +292,8 @@
       <a class="card" href="conceitos/02-tbnn-evolucao.html">
         <div>
           <div class="tag">Guia Conceitual 02</div>
-          <h3>Evolução da TBNN (Pope → Wu 47 + UQ)</h3>
-          <p>Equivariância SO(3), 47 invariantes, realizabilidade diferenciável, Deep Ensembles UQ e validação a posteriori.</p>
+          <h3>Evolução da TBNN (Pope → Wu 2018/2019 + UQ)</h3>
+          <p>Equivariância SO(3), 47 invariantes, ν<sub>t</sub><sup>*</sup> ótimo de Wu (2019), realizabilidade diferenciável, Deep Ensembles UQ e validação Leave-Geometry-Out.</p>
         </div>
         <div class="cta">Ler guia completo →</div>
       </a>

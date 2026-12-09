@@ -228,7 +228,7 @@ The formulations, tensor bases, benchmarks, and probabilistic architectures impl
 - **Ling, J., Kurzawski, A., & Templeton, J. (2016).** *Reynolds averaged turbulence modelling using deep neural networks with embedded invariance.* Journal of Fluid Mechanics, 807, 155–166.
 - **Lakshminarayanan, B., Pritzel, A., & Blundell, C. (2017).** *Simple and scalable predictive uncertainty estimation using deep ensembles.* Advances in Neural Information Processing Systems (NeurIPS), 30.
 - **Wu, J.-L., Xiao, H., & Paterson, E. G. (2018).** *Physics-informed machine learning approach for augmenting turbulence models: A comprehensive framework.* Physical Review Fluids, 3(7), 074602.
-- **Wu, J.-L., Xiao, H., Sun, R., & Wang, Q. (2019).** *Reynolds-averaged Navier-Stokes equations with explicit data-driven Reynolds stress closure can be ill-conditioned.* Journal of Computational Physics, 376, 111–133.
+- **Wu, J., Xiao, H., Sun, R., & Wang, Q. (2019).** *Reynolds-averaged Navier–Stokes equations with explicit data-driven Reynolds stress closure can be ill-conditioned.* Journal of Fluid Mechanics, 869, 553–586.
 - **Geneva, N., & Zabaras, N. (2019).** *Quantifying model form uncertainty in Reynolds-averaged turbulence models with Bayesian deep neural networks.* Journal of Computational Physics, 383, 125–147.
 - **Kaandorp, M. L. A., & Dwight, R. P. (2020).** *Data-driven modelling of the Reynolds stress tensor using random forests with invariance.* Computers & Fluids, 202, 104497.
 - **Seitzer, M., Tavakoli, A., Antic, D., & Martius, G. (2022).** *On the pitfalls of heteroscedastic uncertainty estimation with probabilistic neural networks.* International Conference on Learning Representations (ICLR).

@@ -5,10 +5,10 @@ All experiments in `cfd-torch-labs` use **[Hydra](https://hydra.cc/) + OmegaConf
 ## Directory Layout
 - **`config.yaml` / `pinn_config.yaml`** — Root Hydra entry configs for Track 2 (TBNN) and Track 1 (PINN).
 - **Composable Config Groups (Track 2 TBNN):**
-  - `dataset/` — Reusable flow datasets and physical splits (`duct_synthetic.yaml`, `mcconkey_duct.yaml`, and upcoming 5-geometry Leave-Geometry-Out splits) — defined **once** and shared across all closure generations.
+  - `dataset/` — Reusable flow datasets and physical splits (`duct_synthetic.yaml`, `mcconkey_duct.yaml`, `mcconkey_lgo_periodic_hills.yaml`, `mcconkey_lgo_cbfs.yaml`) — defined **once** and shared across all closure generations.
   - `features/` — Scaling and invariant bases (`pope5_ling2016.yaml`, `wu2018_pope5.yaml`, `wu2018_wu47.yaml`).
-  - `model/` — Registered closure topologies (`boussinesq.yaml`, `ling_tbnn.yaml`, `residual_tbnn.yaml`, `ensemble_tbnn.yaml`) with automatic `n_invariants` inference.
-  - `training/` — Optimization and solver schedules (`boussinesq_eval.yaml`, `tbnn_synthetic.yaml`, `tbnn_mcconkey_dns.yaml`).
+  - `model/` — Registered closure topologies (`boussinesq.yaml`, `ling_tbnn.yaml`, `residual_tbnn.yaml`, `wu2019_optimal_nut.yaml`, `ensemble_tbnn.yaml`) with automatic `n_invariants` inference.
+  - `training/` — Optimization and solver schedules (`boussinesq_eval.yaml`, `tbnn_synthetic.yaml`, `tbnn_mcconkey_dns.yaml`, `tbnn_mcconkey_multigeom.yaml`).
 - **[`pinn/`](./pinn/)** — **Track 1 (Foundations):** 2D steady incompressible Navier-Stokes cavity PINNs (`primitive` & `streamfunction`, validated against Ghia et al. 1982).
 - **[`turbulence/`](./turbulence/)** — **Track 2 (Chronological Presets & Suites):** Generation-indexed Hydra presets (`gen0_baselines` → `gen5_differentiable`) composing the groups above, plus unified multi-generation `suites/`.
 
