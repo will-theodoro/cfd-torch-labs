@@ -31,3 +31,14 @@ uv run python run.py --method tbnn --multirun seed=42,123 training.lr=1e-3,2e-3
 ```
 
 See [`configs/turbulence/README.md`](./turbulence/README.md) for the chronological generation map and [`docs/REPRODUCIBILITY.md`](../docs/REPRODUCIBILITY.md) for the step-by-step scenario cookbook.
+
+## Reference
+```bibtex
+@Misc{Yadan2019Hydra,
+  author =       {Omry Yadan},
+  title =        {Hydra - A framework for elegantly configuring complex applications},
+  howpublished = {Github},
+  year =         {2019},
+  url =          {https://github.com/hydra-ecosystem/hydra}
+}
+```
