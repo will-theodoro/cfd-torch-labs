@@ -27,6 +27,8 @@ Organizing configurations chronologically by scientific generation guarantees th
 
 ## Quick Reproduction Commands
 
+> For full from-scratch setup (installing `uv`, GPU/CPU/MPS configuration, Kaggle McConkey DNS download/conversion, OpenFOAM export, and troubleshooting), see **[`docs/REPRODUCIBILITY.md`](../../docs/REPRODUCIBILITY.md)**.
+
 ### Single Generation
 ```bash
 # Gen 1 — Classic Ling et al. (2016) on synthetic square duct
