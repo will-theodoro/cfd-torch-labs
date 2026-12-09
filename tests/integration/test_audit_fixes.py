@@ -626,3 +626,179 @@ def test_two_way_coupled_duct_closure_with_real_trained_tbnn(tmp_path: Path) -> 
     assert np.all(sol.w_mean[:, 0] == 0.0) and np.all(sol.w_mean[:, -1] == 0.0)
 
 
+def test_audit_v2_mps_fallback_and_oneway_vs_twoway_metrics() -> None:
+    """Passing device='mps' must fall back to CPU float64 without raising TypeError."""
+    from src.solvers.duct_secondary_rans import evaluate_aposteriori_duct_flow
+
+    case = generate_synthetic_square_duct_case(2000.0, grid_size=14, seed=11)
+    assert case.grid_shape is not None and case.coords is not None and case.nu is not None
+    ny, nz = case.grid_shape
+    yy = case.coords[:, 0].reshape(ny, nz)
+    zz = case.coords[:, 1].reshape(ny, nz)
+    dy = float(abs(yy[1, 0] - yy[0, 0]))
+    dz = float(abs(zz[0, 1] - zz[0, 0]))
+
+    b_ref_grid = case.b_ref.reshape(ny, nz, 3, 3)
+    k_grid = case.k.reshape(ny, nz)
+    eps_grid = case.epsilon.reshape(ny, nz)
+    b_bous = compute_boussinesq_anisotropy(
+        torch.tensor(case.grad_u, dtype=torch.float64),
+        torch.tensor(case.k, dtype=torch.float64),
+        torch.tensor(case.epsilon, dtype=torch.float64),
+    ).numpy().reshape(ny, nz, 3, 3)
+
+    sol_mps = solve_duct_secondary_flow(
+        b_ref_grid - b_bous,
+        k_grid,
+        dy=dy,
+        dz=dz,
+        nu=case.nu,
+        nu_t_grid=0.09 * k_grid**2 / np.maximum(eps_grid, 1e-12),
+        max_iter=50,
+        device=torch.device("mps"),
+    )
+    assert np.all(np.isfinite(sol_mps.v_mean))
+
+    metrics, sols = evaluate_aposteriori_duct_flow(
+        b_pred_grid=b_ref_grid,
+        b_ref_grid=b_ref_grid,
+        b_boussinesq_grid=b_bous,
+        k_grid=k_grid,
+        eps_grid=eps_grid,
+        dy=dy,
+        dz=dz,
+        nu=case.nu,
+        max_iter=60,
+        device=torch.device("mps"),
+    )
+    assert "tbnn_oneway_speed_rel_l2" in metrics
+    assert "tbnn_oneway" in metrics["solver_converged"]
+    assert "tbnn_oneway" in sols
+
+
+def test_audit_v2_ensemble_per_member_batches_and_uq_reliability_ece() -> None:
+    """Verify per-member independent batches in DeepEnsembleTBNN & multi-level UQ ECE."""
+    torch.manual_seed(0)
+    ens = DeepEnsembleTBNN(n_invariants=5, hidden_dim=8, num_blocks=1, ensemble_size=3)
+    invs = [torch.randn((6, 5)) for _ in range(3)]
+    bases = []
+    for _ in range(3):
+        b = torch.randn((6, 10, 3, 3))
+        b = 0.5 * (b + b.transpose(-1, -2))
+        bases.append(b)
+    refs = [torch.randn((6, 3, 3)) * 0.05 for _ in range(3)]
+
+    loss, preds, coeffs = ens.ensemble_beta_nll_loss(invs, bases, refs, beta=0.5)
+    assert torch.isfinite(loss)
+    assert len(preds) == 3 and len(coeffs) == 3
+    loss.backward()
+
+    # Check multi-level reliability curve and ECE on an exact standard normal distribution
+    rng = np.random.default_rng(7)
+    n = 4000
+    err_ind = rng.normal(loc=0.0, scale=1.0, size=(n, 5))
+    b_mean = torch.zeros((n, 3, 3), dtype=torch.float64)
+    b_ref = torch.zeros((n, 3, 3), dtype=torch.float64)
+    b_mean[:, 0, 0] = torch.tensor(err_ind[:, 0])
+    b_mean[:, 1, 1] = torch.tensor(err_ind[:, 1])
+    b_mean[:, 2, 2] = -(b_mean[:, 0, 0] + b_mean[:, 1, 1])
+    b_mean[:, 0, 1] = b_mean[:, 1, 0] = torch.tensor(err_ind[:, 2])
+    b_mean[:, 0, 2] = b_mean[:, 2, 0] = torch.tensor(err_ind[:, 3])
+    b_mean[:, 1, 2] = b_mean[:, 2, 1] = torch.tensor(err_ind[:, 4])
+    std = torch.ones((n, 3, 3), dtype=torch.float64)
+
+    cal = evaluate_uq_calibration(b_mean, std, std * 0.5, std * 0.5, b_ref)
+    assert "calibration_ece" in cal
+    assert "reliability_curve" in cal
+    assert cal["calibration_ece"] < 0.02
+    assert len(cal["reliability_curve"]["nominal"]) == 5
+
+
+def test_audit_v2_sst_nut_baseline_ling_leaky_relu_and_bump_reynolds() -> None:
+    """Verify SST nut_rans baseline, LingTBNN LeakyReLU fidelity, and bump Re_h metadata."""
+    from scripts.data.prepare_mcconkey_all import classify_mcconkey_case
+    from src.benchmarks.duct_anisotropy import evaluate_anisotropy_predictions
+    from src.models.turbulence.ling2016 import LingTBNN
+    from src.physics.turbulence.kinematics import compute_rans_eddy_viscosity_anisotropy
+
+    ling = LingTBNN()
+    assert any(isinstance(m, torch.nn.LeakyReLU) for m in ling.modules())
+
+    assert classify_mcconkey_case("h20") == ("parametric_bumps", 13260.0, "bump_h20")
+    assert classify_mcconkey_case("h26") == ("parametric_bumps", 17240.0, "bump_h26")
+    assert classify_mcconkey_case("h31") == ("parametric_bumps", 20560.0, "bump_h31")
+    assert classify_mcconkey_case("h38") == ("parametric_bumps", 25200.0, "bump_h38")
+    assert classify_mcconkey_case("h42") == ("parametric_bumps", 27850.0, "bump_h42")
+
+    rng = np.random.default_rng(13)
+    grad_u = torch.tensor(rng.normal(size=(16, 3, 3)), dtype=torch.float64)
+    k = torch.full((16,), 0.25, dtype=torch.float64)
+    nut_rans = torch.full((16,), 0.02, dtype=torch.float64)
+    b_sst = compute_rans_eddy_viscosity_anisotropy(grad_u, k, nut_rans)
+    assert b_sst.shape == (16, 3, 3)
+    # Must be symmetric and traceless
+    assert torch.allclose(b_sst, b_sst.transpose(-1, -2), atol=1e-14)
+    assert torch.allclose(torch.diagonal(b_sst, dim1=-2, dim2=-1).sum(-1), torch.zeros(16, dtype=torch.float64), atol=1e-14)
+
+    rep = evaluate_anisotropy_predictions(
+        b_pred=torch.zeros_like(b_sst),
+        b_ref=b_sst,
+        b_boussinesq=b_sst * 0.5,
+        b_rans_sst=b_sst,
+    )
+    assert "rans_sst_baseline" in rep
+    assert rep["rans_sst_baseline"]["rmse_frobenius"] < 1e-12
+
+
+def test_audit_v2_benchmark_suite_multiseed_aggregation(tmp_path: Path) -> None:
+    """Verify benchmark_suite aggregates mean +/- std across multiple seeds."""
+    import yaml
+
+    from src.pipelines.benchmark_suite import run_benchmark_suite
+
+    suite_yaml = tmp_path / "mini_multiseed_suite.yaml"
+    suite_yaml.write_text(
+        yaml.safe_dump(
+            {
+                "suite_name": "mini_multiseed",
+                "description": "Test 2-seed aggregation",
+                "output_root": str(tmp_path / "runs"),
+                "seeds": [7, 11],
+                "entries": [
+                    {
+                        "label": "LingTBNN Mini",
+                        "generation": "gen1_ling2016",
+                        "config": "configs/config.yaml",
+                        "overrides": [
+                            "dataset=duct_synthetic",
+                            "dataset.train_reynolds=[1100]",
+                            "dataset.val_reynolds=[1300]",
+                            "dataset.test_reynolds=[1500]",
+                            "dataset.synthetic_grid_size=12",
+                            "features=pope5_ling2016",
+                            "model=ling_tbnn",
+                            "model.hidden_dim=8",
+                            "model.num_layers=2",
+                            "training.epochs=2",
+                            "training.run_aposteriori_solver=false",
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    summary = run_benchmark_suite(suite_yaml, device_str="cpu", output_dir=tmp_path / "out")
+    assert summary["seeds"] == [7, 11]
+    assert len(summary["results"]) == 2
+    assert "aggregated" in summary
+    assert len(summary["aggregated"]) == 1
+    agg0 = summary["aggregated"][0]
+    assert agg0["n_seeds"] == 2
+    assert agg0["rmse_frobenius_mean"] > 0.0
+    assert agg0["rmse_frobenius_std"] >= 0.0
+    md_text = (tmp_path / "out" / "suite_summary.md").read_text(encoding="utf-8")
+    assert "Multi-Seed Summary (mean ± std)" in md_text
+
+
+

@@ -23,7 +23,7 @@ class LingTBNN(BaseTBNN):
         n_basis: int = 10,
         hidden_dim: int = 30,
         num_layers: int = 8,
-        activation: str = "tanh",
+        activation: str = "leaky_relu",
         dropout: float = 0.0,
     ) -> None:
         super().__init__(n_invariants=n_invariants, n_basis=n_basis)

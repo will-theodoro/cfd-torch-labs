@@ -5,7 +5,7 @@ Tests are grouped by verification layer so mathematical invariants (`float64`) r
 - **`tests/physics/`** — `float64` analytical & symmetry verification (Kovasznay 1948 MMS, Pope 5/10 $SO(3)$ equivariance `< 1e-11`, Wu-47 invariants, Wu 2019 optimal $\nu_t^*$ & Leave-Geometry-Out splits, Lumley/Banerjee realizability).
 - **`tests/models/`** — PINN & TBNN model forward/shape/activation checks, samplers, and benchmark metrics.
 - **`tests/solvers/`** — 2D spectral DST-I Poisson & secondary-flow RANS solver verification.
-- **`tests/integration/`** — End-to-end training smoke tests, Hydra config composition tests, Kaggle/McConkey ingestion, OpenFOAM ABI v1.1 export parity, audit regression tests, and multi-generation `benchmark_suite` tests (**80 automated tests** total).
+- **`tests/integration/`** — End-to-end training smoke tests, Hydra config composition tests, Kaggle/McConkey ingestion, OpenFOAM ABI v1.1 export parity, audit regression tests (including MPS fallback, ensemble bootstrap, UQ ECE, SST `nut_rans`, and multi-seed aggregation), and multi-generation `benchmark_suite` tests (**84 automated tests** total).
 
 Run the entire suite via:
 ```bash

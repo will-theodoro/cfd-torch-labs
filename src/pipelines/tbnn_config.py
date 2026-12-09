@@ -134,10 +134,11 @@ class TBNNTrainingConfig:
     lambda_nut_star: float = 1.0  # Wu (2019) optimal-linear head loss weight
     lambda_b_perp: float = 1.0  # Wu (2019) orthogonal-anisotropy head loss weight
     balance_geometries: bool = False  # Inverse-geometry-frequency WeightedRandomSampler
+    ensemble_bootstrap: bool = True  # Independent per-member bootstrap sampling for Deep Ensembles
     grad_clip: float | None = 5.0
     enforce_realizability_eval: bool = True
     run_aposteriori_solver: bool = True
-    aposteriori_max_iter: int = 2500
+    aposteriori_max_iter: int = 8000
     log_every: int = 15
 
     def __post_init__(self) -> None:

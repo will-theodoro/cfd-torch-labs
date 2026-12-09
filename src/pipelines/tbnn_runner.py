@@ -37,6 +37,8 @@ from src.models.turbulence import (
 )
 from src.physics.turbulence.kinematics import (
     compute_boussinesq_anisotropy,
+    compute_optimal_eddy_viscosity,
+    compute_rans_eddy_viscosity_anisotropy,
     decompose_velocity_gradient,
     nondimensionalize_strain_rotation,
     split_implicit_explicit_anisotropy,
@@ -315,9 +317,9 @@ def _predict_dataset(
 
 def _compute_batch_loss(
     model: BaseTBNN,
-    inv: torch.Tensor,
-    basis: torch.Tensor,
-    b_ref: torch.Tensor,
+    inv: torch.Tensor | list[torch.Tensor],
+    basis: torch.Tensor | list[torch.Tensor],
+    b_ref: torch.Tensor | list[torch.Tensor],
     cfg: TBNNExperimentConfig,
 ) -> torch.Tensor:
     if isinstance(model, DeepEnsembleTBNN):
@@ -331,6 +333,10 @@ def _compute_batch_loss(
             c_pen = torch.stack([torch.mean(c**2) for c in coeffs_list]).mean()
             loss = loss + cfg.training.lambda_coeff_l2 * c_pen
         return loss
+
+    assert isinstance(inv, torch.Tensor)
+    assert isinstance(basis, torch.Tensor)
+    assert isinstance(b_ref, torch.Tensor)
 
     if isinstance(model, HeteroscedasticTBNN):
         loss, b_pred, coeffs = model.beta_nll_loss(inv, basis, b_ref, beta=cfg.training.beta_nll)
@@ -411,6 +417,8 @@ def evaluate_tbnn_cases(
     uq_enabled = _is_uq_model(model)
     case_reports: dict[str, Any] = {}
     all_pred_raw, all_pred_eval, all_ref, all_bous = [], [], [], []
+    all_rans_sst: list[torch.Tensor] = []
+    has_all_rans_sst = True
     all_b_imp, all_b_exp, all_nu_t, all_grad_u, all_k_f64 = [], [], [], [], []
     geom_buckets: dict[str, list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]] = {}
     all_tot_std, all_epi_std, all_alea_std = [], [], []
@@ -450,11 +458,21 @@ def evaluate_tbnn_cases(
         b_bous = compute_boussinesq_anisotropy(
             grad_u_f64, k_f64, eps_f64, c_mu=cfg.model.c_mu
         ).to(dtype=b_ref.dtype)
+        b_rans_sst: torch.Tensor | None = None
+        if case.nut_rans is not None:
+            nut_rans_f64 = torch.tensor(case.nut_rans, dtype=torch.float64)
+            b_rans_sst = compute_rans_eddy_viscosity_anisotropy(
+                grad_u_f64, k_f64, nut_rans_f64
+            ).to(dtype=b_ref.dtype)
+            all_rans_sst.append(b_rans_sst)
+        else:
+            has_all_rans_sst = False
 
         report = evaluate_anisotropy_predictions(
             b_pred=b_pred_eval,
             b_ref=b_ref,
             b_boussinesq=b_bous,
+            b_rans_sst=b_rans_sst,
             k=k,
             coords=case.coords,
             grid_shape=case.grid_shape,
@@ -616,6 +634,9 @@ def evaluate_tbnn_cases(
                             ctx=closure_ctx,
                         )
 
+                        nu_t_ref_star, _, b_perp_ref_star = compute_optimal_eddy_viscosity(
+                            b_ref.double(), grad_u_f64, k_f64
+                        )
                         ap_metrics, ap_solutions = evaluate_aposteriori_duct_flow(
                             b_pred_grid=b_pred_eval.numpy().reshape(ny, nz, 3, 3),
                             b_ref_grid=b_ref.numpy().reshape(ny, nz, 3, 3),
@@ -630,6 +651,8 @@ def evaluate_tbnn_cases(
                             device=device,
                             b_nonlinear_pred_grid=b_perp_pred,
                             nu_t_pred_grid=nu_t_pred,
+                            b_nonlinear_ref_grid=b_perp_ref_star.numpy().reshape(ny, nz, 3, 3),
+                            nu_t_ref_grid=nu_t_ref_star.numpy().reshape(ny, nz),
                             closure_fn=coupled_closure,
                         )
                         report["aposteriori_secondary_flow"] = ap_metrics
@@ -654,11 +677,15 @@ def evaluate_tbnn_cases(
     cat_ref = torch.cat(all_ref, dim=0)
     cat_bous = torch.cat(all_bous, dim=0)
     cat_pred_raw = torch.cat(all_pred_raw, dim=0)
+    cat_rans_sst = (
+        torch.cat(all_rans_sst, dim=0) if (has_all_rans_sst and all_rans_sst) else None
+    )
 
     overall = evaluate_anisotropy_predictions(
         b_pred=cat_pred,
         b_ref=cat_ref,
         b_boussinesq=cat_bous,
+        b_rans_sst=cat_rans_sst,
     )
     overall["raw_realizability_violation_rate"] = realizability_violation_rate(cat_pred_raw)
     overall["wu2019_conditioning"] = evaluate_wu2019_conditioning(
@@ -835,30 +862,66 @@ def train_tbnn(
             eta_min=cfg.training.min_lr,
         )
 
+        use_ensemble_bootstrap = isinstance(model, DeepEnsembleTBNN) and cfg.training.ensemble_bootstrap
+
         for epoch in range(1, cfg.training.epochs + 1):
             model.train()
             running_loss = 0.0
             n_batches = 0
-            if sample_weights is not None:
-                perm = torch.multinomial(sample_weights, num_samples=n_train, replacement=True)
+            if use_ensemble_bootstrap:
+                assert isinstance(model, DeepEnsembleTBNN)
+                if sample_weights is not None:
+                    member_perms = [
+                        torch.multinomial(sample_weights, num_samples=n_train, replacement=True)
+                        for _ in range(model.ensemble_size)
+                    ]
+                else:
+                    # Independent bootstrap + minibatch order per ensemble member (Lakshminarayanan 2017)
+                    member_perms = [
+                        torch.randint(0, n_train, (n_train,))
+                        for _ in range(model.ensemble_size)
+                    ]
+                for start in range(0, n_train, batch_size):
+                    inv_list = [
+                        train_inv[p[start : start + batch_size]].to(device) for p in member_perms
+                    ]
+                    basis_list = [
+                        train_basis[p[start : start + batch_size]].to(device) for p in member_perms
+                    ]
+                    b_ref_list = [
+                        train_b_ref[p[start : start + batch_size]].to(device) for p in member_perms
+                    ]
+
+                    optimizer.zero_grad(set_to_none=True)
+                    loss = _compute_batch_loss(model, inv_list, basis_list, b_ref_list, cfg)
+                    loss.backward()
+                    if cfg.training.grad_clip is not None:
+                        torch.nn.utils.clip_grad_norm_(trainable_params, cfg.training.grad_clip)
+                    optimizer.step()
+
+                    running_loss += float(loss.detach().item())
+                    n_batches += 1
             else:
-                perm = torch.randperm(n_train)
+                if sample_weights is not None:
+                    perm = torch.multinomial(sample_weights, num_samples=n_train, replacement=True)
+                else:
+                    perm = torch.randperm(n_train)
 
-            for start in range(0, n_train, batch_size):
-                idx = perm[start : start + batch_size]
-                inv_d = train_inv[idx].to(device)
-                basis_d = train_basis[idx].to(device)
-                b_ref_d = train_b_ref[idx].to(device)
+                for start in range(0, n_train, batch_size):
+                    idx = perm[start : start + batch_size]
+                    inv_d = train_inv[idx].to(device)
+                    basis_d = train_basis[idx].to(device)
+                    b_ref_d = train_b_ref[idx].to(device)
 
-                optimizer.zero_grad(set_to_none=True)
-                loss = _compute_batch_loss(model, inv_d, basis_d, b_ref_d, cfg)
-                loss.backward()
-                if cfg.training.grad_clip is not None:
-                    torch.nn.utils.clip_grad_norm_(trainable_params, cfg.training.grad_clip)
-                optimizer.step()
+                    optimizer.zero_grad(set_to_none=True)
+                    loss = _compute_batch_loss(model, inv_d, basis_d, b_ref_d, cfg)
+                    loss.backward()
+                    if cfg.training.grad_clip is not None:
+                        torch.nn.utils.clip_grad_norm_(trainable_params, cfg.training.grad_clip)
+                    optimizer.step()
 
-                running_loss += float(loss.detach().item())
-                n_batches += 1
+                    running_loss += float(loss.detach().item())
+                    n_batches += 1
 
             scheduler.step()
             train_loss = running_loss / max(n_batches, 1)
@@ -923,28 +986,47 @@ def train_tbnn(
         msg = (
             f"[TBNN Test] Frob RMSE: {ov['rmse_frobenius']:.5f} "
             f"(Boussinesq: {bous['rmse_frobenius']:.5f}, "
-            f"reduction: {bous['tbnn_frob_rmse_reduction_pct']:.1f}%) | "
-            f"b22-b33 R²: {ov['normal_diff_b22_minus_b33']['r2']:.4f}"
+            f"reduction: {bous['tbnn_frob_rmse_reduction_pct']:.1f}%"
         )
+        if "rans_sst_baseline" in ov:
+            sst = ov["rans_sst_baseline"]
+            msg += (
+                f" | RANS SST nut: {sst['rmse_frobenius']:.5f}, "
+                f"reduction: {sst['tbnn_frob_rmse_reduction_pct']:.1f}%"
+            )
+        msg += f") | b22-b33 R²: {ov['normal_diff_b22_minus_b33']['r2']:.4f}"
         if "uq_calibration" in ov:
             uq = ov["uq_calibration"]
             msg += (
-                f" | UQ 95%-cov: {uq['coverage_95pct']:.1%}, "
-                f"std_tot: {uq['mean_total_std']:.4f}"
+                f" | UQ 68/95%-cov: {uq['coverage_68pct']:.1%}/{uq['coverage_95pct']:.1%}, "
+                f"ECE: {uq['calibration_ece']:.3f}, std_tot: {uq['mean_total_std']:.4f}"
             )
         print(msg, flush=True)
         for cname, crep in metrics["cases"].items():
             if "aposteriori_secondary_flow" in crep:
                 ap = crep["aposteriori_secondary_flow"]
+                oneway_str = ""
+                if "tbnn_oneway_speed_rel_l2" in ap and ap["coupling_mode"] == "two_way_coupled":
+                    oneway_str = f" (1-way={ap['tbnn_oneway_speed_rel_l2']:.2%})"
                 print(
                     f"[A Posteriori {cname}] Secondary speed rel-L2: "
-                    f"TBNN={ap['tbnn_speed_rel_l2']:.2%} vs "
+                    f"TBNN={ap['tbnn_speed_rel_l2']:.2%}{oneway_str} vs "
                     f"Boussinesq={ap['boussinesq_speed_rel_l2']:.2%} | "
                     f"Peak |V_sec|: ref={ap['peak_secondary_speed_ref']:.4f}, "
                     f"TBNN={ap['peak_secondary_speed_tbnn']:.4f}, "
                     f"Bous={ap['peak_secondary_speed_boussinesq']:.4f}",
                     flush=True,
                 )
+                conv_flags = ap.get("solver_converged", {})
+                non_conv = [k for k, ok in conv_flags.items() if not ok]
+                if non_conv:
+                    res_map = ap.get("solver_pde_residual", {})
+                    details = ", ".join(f"{k}(res={res_map.get(k, float('nan')):.2e})" for k in non_conv)
+                    print(
+                        f"[A Posteriori WARNING {cname}] Solver did NOT converge within "
+                        f"max_iter={cfg.training.aposteriori_max_iter}: {details}",
+                        flush=True,
+                    )
         print(f"[cfd-torch-labs:tbnn] Artifacts saved under: {out_dir}", flush=True)
 
     return out_dir, metrics

@@ -11,5 +11,5 @@ lambda_coeff_l2: 1.0e-5
 grad_clip: 5.0
 enforce_realizability_eval: true
 run_aposteriori_solver: true
-aposteriori_max_iter: 2500
+aposteriori_max_iter: 12000
 log_every: 20
