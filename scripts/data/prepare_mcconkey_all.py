@@ -44,8 +44,26 @@ def _safe_float(val: str) -> float:
     return float("nan") if not s else float(s)
 
 
+_PARAMETRIC_BUMP_RE_H: dict[int, float] = {
+    # Matai & Durbin (2019, JFM 866) / McConkey et al. (2021, Sci. Data 8) bump-height Re_h
+    20: 13260.0,
+    26: 17240.0,
+    31: 20560.0,
+    38: 25200.0,
+    42: 27850.0,
+}
+
+
 def classify_mcconkey_case(case_name: str) -> tuple[str, float, str]:
-    """Map an official McConkey ``Case`` identifier to ``(geometry, reynolds, file_stem)``."""
+    """Map an official McConkey ``Case`` identifier to ``(geometry, reynolds, file_stem)``.
+
+    Note on dataset provenance:
+        McConkey, Yee & Lien (2021, Scientific Data 8:255) originally introduced 29 cases across
+        5 flow families (square duct, periodic hills, parametric bumps, converging-diverging
+        channel, curved backward-facing step). The curated Kaggle release adds 9 zero-pressure-
+        gradient flat-plate boundary-layer cases (``fp_*``) used in McConkey et al. (2024,
+        arXiv:2406.11603), bringing the total to 38 cases across 6 families.
+    """
     m = re.match(r"^squareDuctAve_Re_(\d+(?:\.\d+)?)$", case_name)
     if m:
         re_val = float(m.group(1))
@@ -57,7 +75,9 @@ def classify_mcconkey_case(case_name: str) -> tuple[str, float, str]:
 
     m = re.match(r"^h(\d+)$", case_name)
     if m:
-        return "parametric_bumps", 20000.0, f"bump_{case_name}"
+        h_mm = int(m.group(1))
+        re_h = _PARAMETRIC_BUMP_RE_H.get(h_mm, float(round(663.0 * h_mm)))
+        return "parametric_bumps", re_h, f"bump_{case_name}"
 
     m = re.match(r"^convdiv(\d+)$", case_name)
     if m:

@@ -57,6 +57,7 @@ def evaluate_anisotropy_predictions(
     b_pred: torch.Tensor,
     b_ref: torch.Tensor,
     b_boussinesq: torch.Tensor | None = None,
+    b_rans_sst: torch.Tensor | None = None,
     k: torch.Tensor | None = None,
     coords: np.ndarray | None = None,
     grid_shape: tuple[int, int] | None = None,
@@ -113,6 +114,20 @@ def evaluate_anisotropy_predictions(
             "tbnn_frob_rmse_reduction_pct": float(improvement),
         }
 
+    if b_rans_sst is not None:
+        sst_np = b_rans_sst.detach().cpu().numpy()
+        sst_frob = float(np.sqrt(np.mean(np.sum((sst_np - ref_np) ** 2, axis=(-2, -1)))))
+        sst_nd_rmse = float(
+            np.sqrt(np.mean(((sst_np[:, 1, 1] - sst_np[:, 2, 2]) - nd_ref) ** 2))
+        )
+        sst_improvement = (1.0 - rmse_frob / max(sst_frob, 1e-12)) * 100.0
+        metrics["rans_sst_baseline"] = {
+            "rmse_frobenius": sst_frob,
+            "normal_diff_b22_minus_b33_rmse": sst_nd_rmse,
+            "realizability_violation_rate": realizability_violation_rate(b_rans_sst),
+            "tbnn_frob_rmse_reduction_pct": float(sst_improvement),
+        }
+
     if k is not None:
         r_pred = reynolds_stress_from_anisotropy(b_pred, k).detach().cpu().numpy()
         r_ref = reynolds_stress_from_anisotropy(b_ref, k).detach().cpu().numpy()
@@ -148,10 +163,11 @@ def evaluate_uq_calibration(
     epistemic_std: torch.Tensor,
     aleatoric_std: torch.Tensor,
     b_ref: torch.Tensor,
-) -> dict[str, float]:
+) -> dict[str, Any]:
     """Evaluate probabilistic calibration on the 5 independent components of traceless symmetric b.
 
-    Evaluates coverage and Gaussian NLL exclusively on the 5 linearly independent entries
+    Evaluates multi-level coverage, Expected Calibration Error (ECE), reliability curve,
+    and Gaussian NLL exclusively on the 5 linearly independent entries
     ``(b_11, b_22, b_12, b_13, b_23)`` to avoid duplicating symmetric off-diagonals and the
     redundant zero-trace entry ``b_33 = -(b_11 + b_22)``.
     """
@@ -168,8 +184,13 @@ def evaluate_uq_calibration(
     alea_ind = std_alea[..., ind_rows, ind_cols]
 
     z = np.abs(err_ind) / std_ind
-    cov_68 = float(np.mean(z <= 1.0))
-    cov_95 = float(np.mean(z <= 1.959964))
+    nominal_levels = [0.50, 0.682689, 0.80, 0.90, 0.95]
+    z_thresholds = [0.674490, 1.0, 1.281552, 1.644854, 1.959964]
+    empirical_levels = [float(np.mean(z <= z_thr)) for z_thr in z_thresholds]
+    cov_50, cov_68, cov_80, cov_90, cov_95 = empirical_levels
+    cal_ece = float(
+        np.mean([abs(emp - nom) for emp, nom in zip(empirical_levels, nominal_levels, strict=True)])
+    )
     nll = float(np.mean(0.5 * (np.log(2.0 * np.pi * std_ind**2) + (err_ind / std_ind) ** 2)))
 
     # Cellwise correlation between Frobenius error and total predictive uncertainty
@@ -182,8 +203,16 @@ def evaluate_uq_calibration(
 
     return {
         "gaussian_nll": nll,
+        "coverage_50pct": cov_50,
         "coverage_68pct": cov_68,
+        "coverage_80pct": cov_80,
+        "coverage_90pct": cov_90,
         "coverage_95pct": cov_95,
+        "calibration_ece": cal_ece,
+        "reliability_curve": {
+            "nominal": nominal_levels,
+            "empirical": empirical_levels,
+        },
         "mean_total_std": float(np.mean(std_ind)),
         "mean_epistemic_std": float(np.mean(epi_ind)),
         "mean_aleatoric_std": float(np.mean(alea_ind)),

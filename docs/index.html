@@ -196,12 +196,12 @@
         alt="A posteriori square-duct secondary flow comparing DNS, Boussinesq, and Wu (2018) 47-invariant Deep Ensemble TBNN"
       >
       <p class="hero-caption">
-        <strong>Square-duct secondary-flow verification (synthetic 2D DST-I solver) &amp; real McConkey et al. (2021) DNS/LES benchmarks:</strong>
+        <strong>Real McConkey et al. (2021/2024) DNS/LES benchmarks &amp; synthetic 2D DST-I pipeline verification:</strong>
         On unseen square-duct DNS (Re = 2000, Leave-Re-Out), the 47-invariant Deep Ensemble TBNN achieves
         <strong>66.8% Frobenius RMSE reduction</strong> (0.6320 → 0.2097), R²(b<sub>22</sub>−b<sub>33</sub>) = 0.6663, and
-        <strong>93.5%</strong> 5-DoF 95% UQ coverage. On 100% unseen separated <strong>periodic hills</strong> (Leave-Geometry-Out across 6 flow families),
-        Wu (2019) optimal ν<sub>t</sub><sup>*</sup> TBNN achieves the lowest implicit alignment error (b<sup>opt</sup> RMSE 0.0568) while
-        Deep Ensemble TBNN reaches <strong>28.8% RMSE reduction</strong> (0.2770 → 0.1973) and <strong>83.8%</strong> 5-DoF 95% UQ coverage.
+        <strong>93.5%</strong> 5-DoF 95% UQ coverage. On 100% unseen separated <strong>periodic hills</strong> (3-seed Leave-Geometry-Out across 6 flow families),
+        the bootstrapped Deep Ensemble TBNN achieves <strong>28.1% ± 0.6% RMSE reduction</strong> vs Boussinesq
+        (<strong>27.7% ± 0.6%</strong> vs real k-ω SST ν<sub>t</sub>, 0.2756 → 0.1993 ± 0.0017) with <strong>68.4%/83.5%</strong> 5-DoF UQ coverage (ECE = 0.078).
       </p>
     </section>
 

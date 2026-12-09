@@ -117,6 +117,23 @@ def compute_boussinesq_anisotropy(
     return -float(c_mu) * (k_val / eps_val) * s_tensor
 
 
+def compute_rans_eddy_viscosity_anisotropy(
+    grad_u: torch.Tensor,
+    k: torch.Tensor,
+    nut_rans: torch.Tensor,
+    eps_floor: float = 1.0e-12,
+) -> torch.Tensor:
+    """Compute the actual baseline RANS linear anisotropy b_ij = -(nu_t,RANS / k) * S_ij.
+
+    Uses the true solver eddy viscosity field ``nut_rans`` (e.g., k-omega SST including
+    Menter's shear-stress limiter) rather than the unclipped C_mu * k^2 / eps approximation.
+    """
+    s_tensor, _ = decompose_velocity_gradient(grad_u, enforce_traceless_s=True)
+    k_val = k.reshape(s_tensor.shape[:-2] + (1, 1)).clamp_min(eps_floor)
+    nut_val = nut_rans.reshape(s_tensor.shape[:-2] + (1, 1)).clamp_min(0.0)
+    return -(nut_val / k_val) * s_tensor
+
+
 def effective_eddy_viscosity_from_g1(
     g1: torch.Tensor,
     grad_u: torch.Tensor,

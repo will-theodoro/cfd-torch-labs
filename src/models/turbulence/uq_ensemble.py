@@ -228,18 +228,22 @@ class DeepEnsembleTBNN(BaseTBNN):
 
     def ensemble_beta_nll_loss(
         self,
-        invariants: torch.Tensor,
-        tensor_basis: torch.Tensor,
-        b_ref: torch.Tensor,
+        invariants: torch.Tensor | list[torch.Tensor],
+        tensor_basis: torch.Tensor | list[torch.Tensor],
+        b_ref: torch.Tensor | list[torch.Tensor],
         beta: float = 0.5,
     ) -> tuple[torch.Tensor, list[torch.Tensor], list[torch.Tensor]]:
-        """Sum independent beta-NLL losses over all ensemble members for parallel GPU training."""
+        """Mean independent beta-NLL loss over ensemble members (shared or per-member batches)."""
         losses = []
         preds = []
         coeffs_list = []
-        for member in self.members:
+        per_member_batches = isinstance(invariants, list)
+        for m_idx, member in enumerate(self.members):
             assert isinstance(member, HeteroscedasticTBNN)
-            loss_m, b_m, c_m = member.beta_nll_loss(invariants, tensor_basis, b_ref, beta=beta)
+            inv_m = invariants[m_idx] if per_member_batches else invariants
+            basis_m = tensor_basis[m_idx] if per_member_batches else tensor_basis
+            b_ref_m = b_ref[m_idx] if per_member_batches else b_ref
+            loss_m, b_m, c_m = member.beta_nll_loss(inv_m, basis_m, b_ref_m, beta=beta)
             losses.append(loss_m)
             preds.append(b_m)
             coeffs_list.append(c_m)

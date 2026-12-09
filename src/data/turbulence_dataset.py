@@ -45,6 +45,8 @@ class TurbulenceCase:
     grid_shape: tuple[int, int] | None = None  # optional (ny, nz) for 2D duct cross-sections
     geometry: str = "unknown"  # physical flow family (e.g., square_duct, periodic_hills, ...)
     wall_dist: np.ndarray | None = None  # optional (N,) wall distance d_w
+    nut_rans: np.ndarray | None = None  # optional (N,) baseline RANS eddy viscosity (e.g. SST)
+    k_ref: np.ndarray | None = None  # optional (N,) DNS/LES turbulent kinetic energy
 
     @property
     def n_points(self) -> int:
@@ -167,6 +169,16 @@ def load_npz_case(
             if "wall_dist" in data
             else None
         )
+        nut_rans = (
+            np.asarray(data["nut_rans"], dtype=np.float64).ravel()
+            if "nut_rans" in data
+            else None
+        )
+        k_ref = (
+            np.asarray(data["k_ref"], dtype=np.float64).ravel()
+            if "k_ref" in data
+            else None
+        )
 
     return TurbulenceCase(
         name=name,
@@ -183,6 +195,8 @@ def load_npz_case(
         grid_shape=grid_shape,
         geometry=geometry,
         wall_dist=wall_dist,
+        nut_rans=nut_rans,
+        k_ref=k_ref,
     )
 
 

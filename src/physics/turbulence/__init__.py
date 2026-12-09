@@ -3,6 +3,7 @@
 from src.physics.turbulence.kinematics import (
     compute_boussinesq_anisotropy,
     compute_optimal_eddy_viscosity,
+    compute_rans_eddy_viscosity_anisotropy,
     decompose_velocity_gradient,
     effective_eddy_viscosity_from_g1,
     from_openfoam_grad,
@@ -42,6 +43,7 @@ __all__ = [
     "compute_optimal_eddy_viscosity",
     "compute_pope_invariants",
     "compute_pope_tensor_basis",
+    "compute_rans_eddy_viscosity_anisotropy",
     "compute_wu2018_invariants",
     "decompose_velocity_gradient",
     "effective_eddy_viscosity_from_g1",

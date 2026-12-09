@@ -44,12 +44,12 @@ uv run python scripts/benchmark_gpu.py
 
 Use this scenario to verify all physics operators, $SO(3)$ equivariance, Lumley realizability, conservative $g^{(1)} > 0$ implicit/explicit splitting, and the full TBNN training pipeline **without downloading external datasets**.
 
-### Step 1: Run the `float64` Verification & Unit Test Suite (80 Tests)
+### Step 1: Run the `float64` Verification & Unit Test Suite (84 Tests)
 ```bash
 uv run ruff check .
 uv run pytest -v
 ```
-Expected result: `All checks passed!` and `80 passed` across `tests/physics/`, `tests/models/`, `tests/solvers/`, and `tests/integration/`.
+Expected result: `All checks passed!` and `84 passed` across `tests/physics/`, `tests/models/`, `tests/solvers/`, and `tests/integration/`.
 
 ### Step 2: Run a Single Synthetic TBNN Generation
 ```bash
@@ -120,7 +120,7 @@ uv run python run.py --method tbnn \
 uv run python run.py --method tbnn \
   --config configs/turbulence/gen2_wu2018_2019_uq/wu2018_47inv_ensemble_uq_mcconkey_duct.yaml
 ```
-Or convert **all 38 McConkey cases across all 6 flow families** (`square_duct`, `periodic_hills`, `parametric_bumps`, `converging_diverging_channel`, `curved_backward_facing_step`, `flat_plate`) and run the **Leave-Geometry-Out** benchmark on 100% unseen separated `periodic_hills`:
+Or convert **all 38 McConkey cases across all 6 flow families** (29 cases in 5 families from McConkey et al. 2021 + 9 `flat_plate` cases from McConkey et al. 2024, arXiv:2406.11603) and run the **3-seed Leave-Geometry-Out & controlled ablation** benchmark on 100% unseen separated `periodic_hills`:
 ```bash
 # Convert all 6 flow families from the same downloaded CSV pair
 uv run python scripts/data/prepare_mcconkey_all.py \
