@@ -33,6 +33,8 @@ uv run python run.py --method tbnn --config configs/turbulence/gen2_wu2018_2019_
 > uv run python run.py --method pinn --config configs/pinn/cavity_re100_primitive.yaml  # Adam + L-BFGS + Ghia (1982) V&V
 > uv run pytest -v                                                                     # 70 float64 MMS, SO(3) & solver tests
 > ```
+>
+> 📖 **Full step-by-step guide by scenario** (environment setup from scratch, Kaggle McConkey DNS download & prep, PINN Ghia 1982, OpenFOAM/Rust ABI v1.1 export, and extending with new closures): **[`docs/REPRODUCIBILITY.md`](docs/REPRODUCIBILITY.md)**.
 
 ---
 
