@@ -185,6 +185,7 @@
       </div>
       <div class="actions">
         <a class="btn primary" href="en/mindmaps/02-tbnn.html">Start: TBNN Mindmap (EN)</a>
+        <a class="btn" href="https://github.com/will-theodoro/cfd-torch-labs/blob/main/docs/REPRODUCIBILITY.md">Reproducibility Guide</a>
         <a class="btn" href="https://github.com/will-theodoro/cfd-torch-labs">GitHub Repository</a>
       </div>
     </header>
@@ -195,9 +196,11 @@
         alt="A posteriori square-duct secondary flow comparing DNS, Boussinesq, and Wu (2018) 47-invariant Deep Ensemble TBNN"
       >
       <p class="hero-caption">
-        <strong>A posteriori PyTorch RANS validation (square duct, unseen Re = 2000):</strong>
-        Boussinesq misses Prandtl's 8 corner secondary vortices (96.1% rel. L2 error), while the
-        SO(3)-equivariant Wu (2018) 47-invariant Deep Ensemble TBNN recovers all 8 vortices to 2.01% rel. L2.
+        <strong>Square-duct secondary-flow verification (synthetic 2D DST-I solver) &amp; real McConkey et al. (2021) DNS benchmark:</strong>
+        Under Wu (2018) implicit/explicit coupling, linear Boussinesq yields exact V = W = 0 (missing Prandtl's 8 corner vortices),
+        while the SO(3)-equivariant Wu (2018) 47-invariant Deep Ensemble TBNN recovers all 8 corner vortices and achieves
+        <strong>66.8% Frobenius RMSE reduction</strong> (0.6320 → 0.2097), R²(b<sub>22</sub>−b<sub>33</sub>) = 0.6663, and
+        <strong>93.5%</strong> 5-DoF 95% UQ coverage on unseen real McConkey DNS (Re = 2000).
       </p>
     </section>
 
