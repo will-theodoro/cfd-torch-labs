@@ -385,7 +385,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--config",
         type=str,
-        default="configs/default.yaml",
+        default="configs/pinn/cavity_re100_primitive.yaml",
         help="Path to YAML experiment configuration.",
     )
     parser.add_argument(

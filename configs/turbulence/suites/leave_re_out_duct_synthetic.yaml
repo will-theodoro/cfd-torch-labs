@@ -1,0 +1,17 @@
+# Unified Cross-Generation Benchmark Suite — Synthetic Square Duct (Leave-Re-Out)
+# Note: Synthetic runs verify constitutive-law recovery rather than real DNS turbulence modeling.
+suite_name: "leave_re_out_duct_synthetic"
+description: "Constitutive-law recovery comparison across Gen 1 (Ling 2016) and Gen 2 (Wu 2018 + UQ) on synthetic square duct (unseen Re=2000)."
+output_root: "outputs/runs"
+seed_override: 42
+
+entries:
+  - label: "Gen 1 — LingTBNN (2016, Pope-5)"
+    generation: "gen1_ling2016"
+    config: "configs/turbulence/gen1_ling2016/ling2016_duct_synthetic.yaml"
+  - label: "Gen 2a — ResidualTBNN (Wu-2018 scaling + realizability)"
+    generation: "gen2_wu2018_2019_uq"
+    config: "configs/turbulence/gen2_wu2018_2019_uq/residual_tbnn_realizable_synthetic.yaml"
+  - label: "Gen 2b — DeepEnsembleTBNN (Wu-47 + UQ)"
+    generation: "gen2_wu2018_2019_uq"
+    config: "configs/turbulence/gen2_wu2018_2019_uq/wu2018_47inv_ensemble_uq_synthetic.yaml"

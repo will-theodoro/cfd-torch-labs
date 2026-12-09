@@ -5,18 +5,18 @@ the CLI dispatcher.
 
 Examples:
     uv run python run.py --list-methods
-    uv run python run.py --method pinn --config configs/default.yaml
-    uv run python run.py --method tbnn --config configs/tbnn/ling2016_duct_synthetic.yaml
+    uv run python run.py --method pinn --config configs/pinn/cavity_re100_primitive.yaml
+    uv run python run.py --method tbnn --config configs/turbulence/gen1_ling2016/ling2016_duct_synthetic.yaml
 """
 
 from __future__ import annotations
 
 import argparse
 
-from src.config import load_config
 from src.core.registry import METHOD_REGISTRY, MODEL_REGISTRY
-from src.tbnn_config import load_tbnn_config
-from src.tbnn_pipeline import train_tbnn
+from src.pipelines.pinn_config import load_config
+from src.pipelines.tbnn_config import load_tbnn_config
+from src.pipelines.tbnn_runner import train_tbnn
 from train import train as train_pinn
 
 
@@ -49,8 +49,8 @@ def _run_tbnn(
 
 
 _DEFAULT_CONFIGS: dict[str, str] = {
-    "pinn": "configs/default.yaml",
-    "tbnn": "configs/tbnn/ling2016_duct_synthetic.yaml",
+    "pinn": "configs/pinn/cavity_re100_primitive.yaml",
+    "tbnn": "configs/turbulence/gen1_ling2016/ling2016_duct_synthetic.yaml",
 }
 
 

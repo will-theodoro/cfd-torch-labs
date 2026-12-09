@@ -24,13 +24,14 @@ Works identically on **Windows**, **Linux**, and **macOS** using [uv](https://do
 
 ```bash
 uv sync --group dev
-uv run python run.py --method tbnn --config configs/tbnn/wu2018_47inv_ensemble_uq.yaml
+uv run python run.py --method tbnn --config configs/turbulence/gen2_wu2018_2019_uq/wu2018_47inv_ensemble_uq_synthetic.yaml
 ```
 
-> **Want to run the Lid-Driven Cavity PINN or mathematical verification suite instead?**
+> **Want to run a cross-generation benchmark suite, the Lid-Driven Cavity PINN, or the mathematical verification suite?**
 > ```bash
-> uv run python run.py --method pinn --config configs/default.yaml   # Adam + L-BFGS + Ghia (1982) V&V
-> uv run pytest -v                                                   # 66 float64 MMS, SO(3) & solver tests
+> uv run python scripts/run_benchmark_suite.py --suite configs/turbulence/suites/leave_re_out_duct_synthetic.yaml
+> uv run python run.py --method pinn --config configs/pinn/cavity_re100_primitive.yaml  # Adam + L-BFGS + Ghia (1982) V&V
+> uv run pytest -v                                                                     # 70 float64 MMS, SO(3) & solver tests
 > ```
 
 ---
@@ -51,13 +52,13 @@ Explore the offline KaTeX-rendered **interactive mindmaps** and **step-by-step d
 
 ## Verified Benchmark Results
 
-All results below were measured on an **NVIDIA RTX 3050 Laptop GPU** and are backed by **66 automated `float64` verification & unit tests** (exact Kovasznay MMS $< 10^{-11}$, exact $SO(3)$ invariance across all 47 Wu invariants $< 10^{-11}$ with verified functional Jacobian rank 11 and 27/20 $O(3)$ reflection parity, Pope-10 pointwise rank 5, exact Boussinesq / Wu-2018 $\nu_t^{\text{eff}}$ scaling, and exact spectral DST-I Poisson solver $< 10^{-13}$).
+All results below were measured on an **NVIDIA RTX 3050 Laptop GPU** and are backed by **70 automated `float64` verification & unit tests** (exact Kovasznay MMS $< 10^{-11}$, exact $SO(3)$ invariance across all 47 Wu invariants $< 10^{-11}$ with verified functional Jacobian rank 11 and 27/20 $O(3)$ reflection parity, Pope-10 pointwise rank 5, exact Boussinesq / Wu-2018 $\nu_t^{\text{eff}}$ scaling, conservative $g^{(1)} > 0$ implicit/explicit splitting, and exact spectral DST-I Poisson solver $< 10^{-13}$).
 
 ### Track 1 — 2D Laminar Lid-Driven Cavity PINN ($Re = 100$)
 
 Two-stage optimization (**Adam + CosineAnnealingLR → L-BFGS `strong_wolfe`**) with Sobol collocation points, Wang et al. (2021) Modified MLP, and both `primitive` $(u, v, p)$ and exact divergence-free `streamfunction` $(\psi, p)$ formulations.
 
-| Metric | PINN (`configs/default.yaml`) | Ghia et al. (1982) | Error |
+| Metric | PINN (`configs/pinn/cavity_re100_primitive.yaml`) | Ghia et al. (1982) | Error |
 | :--- | :---: | :---: | :---: |
 | Centerline $u(0.5, y)$ | — | Table I (17 stations) | **1.07% rel. $L_2$** (MAE `0.0037`) |
 | Centerline $v(x, 0.5)$ | — | Table II (17 stations) | **2.96% rel. $L_2$** (MAE `0.0031`) |
@@ -93,7 +94,7 @@ Strict leave-$Re$-out generalization split over the real Kaggle DNS dataset (`ry
 #### B) Zero-Download Synthetic Verification Benchmark &amp; Mathematical Properties
 
 > [!NOTE]
-> The built-in synthetic configs (`ling2016_duct_synthetic.yaml`, `residual_tbnn_realizable.yaml`, `wu2018_47inv_ensemble_uq.yaml`) evaluate on a controlled synthetic constitutive law (`generate_synthetic_square_duct_case`) for fast, zero-download pipeline verification (training, realizability, UQ calibration, and Wu 2018 implicit/explicit 2D secondary-flow solver coupling). Because the synthetic target lies in the Pope tensor family, synthetic runs verify constitutive-law recovery rather than physical turbulence modeling; use the McConkey DNS benchmark above for physical generalization claims.
+> The built-in synthetic configs under `configs/turbulence/` (`*_synthetic.yaml`) evaluate on a controlled synthetic constitutive law (`generate_synthetic_square_duct_case`) for fast, zero-download pipeline verification (training, realizability, UQ calibration, and Wu 2018 implicit/explicit 2D secondary-flow solver coupling). Because the synthetic target lies in the Pope tensor family, synthetic runs verify constitutive-law recovery rather than physical turbulence modeling; use the McConkey DNS benchmark above for physical generalization claims.
 
 - **Mathematical structure:**
   - The 10 Pope (1975) basis tensors span the 5D space of symmetric trace-free 3×3 tensors (pointwise rank 5); basis coefficients $g^{(n)}$ are regularized via `lambda_coeff_l2`.
@@ -121,13 +122,14 @@ Datasets are never committed to Git. Configure Kaggle CLI 2.x (`~/.kaggle/access
 # Direct Kaggle CLI (recommended):
 kaggle datasets download -d ryleymcconkey/ml-turbulence-dataset -f REF.csv -p data/raw/mcconkey --unzip
 kaggle datasets download -d ryleymcconkey/ml-turbulence-dataset -f komegasst.csv -p data/raw/mcconkey --unzip
-uv run python scripts/prepare_mcconkey_duct.py --raw-dir data/raw/mcconkey --output-dir data/processed/square_duct --rans-model komegasst
+uv run python scripts/data/prepare_mcconkey_duct.py --raw-dir data/raw/mcconkey --output-dir data/processed/square_duct --rans-model komegasst
 
 # Or via the Python wrapper (delegates to kaggle CLI + records manifest.json + prepares .npz):
-uv run python scripts/download_kaggle_dataset.py --dataset mcconkey-turbulence --prepare-duct
+uv run python scripts/data/download_kaggle_dataset.py --dataset mcconkey-turbulence --prepare-duct
 
-# Train on real McConkey DNS square duct:
-uv run python run.py --method tbnn --config configs/tbnn/mcconkey_wu2018_uq_npz.yaml
+# Train on real McConkey DNS square duct (single generation or full suite):
+uv run python run.py --method tbnn --config configs/turbulence/gen2_wu2018_2019_uq/wu2018_47inv_ensemble_uq_mcconkey_duct.yaml
+uv run python scripts/run_benchmark_suite.py --suite configs/turbulence/suites/leave_re_out_mcconkey_duct.yaml
 ```
 
 ### 2. OpenFOAM ASCII Field I/O, Direct Case Inference & Native Export
@@ -135,46 +137,60 @@ This repository provides the **pure-Python cross-platform OpenFOAM bridge** (zer
 
 ```bash
 # Run a priori TBNN inference directly on an OpenFOAM ASCII time directory (writes b_tbnn, R_tbnn, nut_tbnn)
-uv run python scripts/predict_openfoam_case.py --checkpoint outputs/runs/<tbnn_run>/checkpoints/best.pt --time-dir case/1000
+uv run python scripts/openfoam/predict_openfoam_case.py --checkpoint outputs/runs/<tbnn_run>/checkpoints/best.pt --time-dir case/1000
 
-# Export trained TBNN to TorchScript (LibTorch / cfd-openfoam-tbnn) and portable JSON ABI v1.0 (cfd-kernels-rs)
-uv run python scripts/export_tbnn_openfoam.py --checkpoint outputs/runs/<tbnn_run>/checkpoints/best.pt
+# Export trained TBNN to TorchScript (LibTorch / cfd-openfoam-tbnn) and portable JSON ABI v1.1 (cfd-kernels-rs)
+uv run python scripts/openfoam/export_tbnn_openfoam.py --checkpoint outputs/runs/<tbnn_run>/checkpoints/best.pt
 ```
 
 - Native OpenFOAM ASCII reader/writer (`volScalarField`, `volVectorField`, `volTensorField`, `volSymmTensorField`) with explicit `fvc::grad(U)` transpose handling lives in [`src/io/openfoam.py`](src/io/openfoam.py).
 - ParaView `.vtk` export is generated automatically on every PINN run.
 
 ### 3. Companion Native Ecosystem Repositories
-Heavy native toolchains (OpenFOAM `wmake`/C++ and Rust `PyO3`/`maturin`) are intentionally decoupled into dedicated companion repositories sharing the `tbnn_openfoam.pt` and `tbnn_weights.json` (ABI v1.0) contracts:
-- **[`cfd-openfoam-tbnn`](https://github.com/will-theodoro/cfd-openfoam-tbnn)** — OpenFOAM C++ `RASModel` and `tbnnFoam` solvers for coupled 3D *a posteriori* RANS validation.
-- **[`cfd-kernels-rs`](https://github.com/will-theodoro/cfd-kernels-rs)** — High-performance Rust (`PyO3`/`maturin` + C-ABI) kernels for fast OpenFOAM field I/O, `float64` tensor algebra, and zero-LibTorch TBNN inference.
+Heavy native toolchains (OpenFOAM `wmake`/C++ and Rust `PyO3`/`maturin`) are intentionally decoupled into dedicated companion repositories sharing the `tbnn_openfoam.pt` and `tbnn_weights.json` (ABI v1.1) contracts:
+- **[`cfd-openfoam-tbnn`](https://github.com/will-theodoro/cfd-openfoam-tbnn)** — OpenFOAM-11 C++17 `RASModel` and `tbnnFoam` solvers for coupled 3D *a posteriori* RANS validation (with opt-in `USE_RUST_KERNELS` and `USE_LIBTORCH` backends).
+- **[`cfd-kernels-rs`](https://github.com/will-theodoro/cfd-kernels-rs)** — High-performance Rust (`PyO3`/`maturin` + C-ABI v1.1) kernels for fast OpenFOAM field I/O, `float64` tensor algebra, and zero-LibTorch TBNN + UQ inference.
 
 ---
 
-## Extensible Architecture
+## Extensible & Reproducible Architecture
 
-New turbulence closures and CFD solvers plug cleanly into [`src/core/registry.py`](src/core/registry.py) via `@MODEL_REGISTRY.register(...)` and `@METHOD_REGISTRY.register(...)`:
+To make every milestone from **Ling et al. (2016) through 2026** independently traceable and reproducible for external researchers, configurations and models are organized **chronologically by turbulence-closure generation** (`gen0` → `gen5`) while sharing a single verified physics core, evaluation harness, and cross-generation suite runner ([`configs/turbulence/README.md`](configs/turbulence/README.md), [`src/README.md`](src/README.md), [`scripts/README.md`](scripts/README.md), [`tests/README.md`](tests/README.md)).
+
+New closures and CFD solvers plug cleanly into [`src/core/registry.py`](src/core/registry.py) via `@MODEL_REGISTRY.register(...)` and `@METHOD_REGISTRY.register(...)`:
 
 ```text
 cfd-torch-labs/
-├── configs/
-│   ├── default.yaml                          # Track 1: Re=100 Cavity PINN (primitive, Modified MLP)
-│   ├── cavity_re100_streamfunction.yaml      # Track 1: Re=100 divergence-free streamfunction PINN
-│   ├── cavity_re400.yaml                     # Track 1: Re=400 Cavity PINN with Fourier features
-│   └── tbnn/                                 # Track 2: Ling (2016), ResidualTBNN, Wu 47 + UQ, McConkey NPZ
-├── src/
+├── configs/                                  # See configs/README.md & configs/turbulence/README.md
+│   ├── pinn/                                 # Track 1: Re=100 (primitive & streamfunction) and Re=400 cavity PINNs
+│   └── turbulence/                           # Track 2: Chronological TBNN Evolution (Ling 2016 -> 2026)
+│       ├── gen0_baselines/                   # Linear Boussinesq reference configs
+│       ├── gen1_ling2016/                    # Ling, Kurzawski & Templeton (2016) — Pope-5 + MLP
+│       ├── gen2_wu2018_2019_uq/              # Wu (2018) 47-inv + ResidualTBNN + DeepEnsemble UQ (+ Wu 2019 nu_t* next)
+│       ├── gen3_sparta2020/                  # Planned Phase 2: SpaRTA sparse symbolic EARSM + R_k
+│       ├── gen4_nonlocal_graph/              # Planned Phase 3: Non-local SO(3)-equivariant G-TBNN + Hard Realizability
+│       ├── gen5_differentiable/              # Planned Phase 4: Differentiable RANS Solver-in-the-Loop + FIML
+│       └── suites/                           # Multi-generation manifests (unified JSON/CSV/Markdown tables)
+├── src/                                      # See src/README.md
 │   ├── core/registry.py                      # MODEL_REGISTRY & METHOD_REGISTRY
 │   ├── physics/
 │   │   ├── navier_stokes.py                  # 2D NS residuals, vorticity, Kovasznay exact solution
-│   │   └── turbulence/                       # kinematics, Pope (5 inv / 10 T), Wu (47 inv), Lumley realizability
-│   ├── models/                               # CFDNet (PINN), Boussinesq/LingTBNN/ResidualTBNN, UQ Ensembles
+│   │   └── turbulence/                       # kinematics, Pope-5/10, Wu-47, conservative g1>0 split, Lumley realizability
+│   ├── models/
+│   │   ├── pinn/                             # CFDNet (MLP, Modified MLP, Fourier features)
+│   │   └── turbulence/                       # base (Gen 0), ling2016 (Gen 1), wu2018_residual & uq_ensemble (Gen 2)
 │   ├── solvers/duct_secondary_rans.py        # PyTorch spectral DST-I a posteriori duct secondary-flow solver
-│   ├── io/openfoam.py                        # Cross-platform OpenFOAM ASCII field reader/writer
-│   ├── benchmarks/                           # Ghia et al. (1982) & duct anisotropy / UQ calibration metrics
-│   ├── data/                                 # Sobol/LHS PINN samplers & synthetic / McConkey .npz duct loaders
-│   └── utils/                                # Reproducibility (CUDA/MPS/CPU), CFD & barycentric visualizations
-├── scripts/                                  # download_kaggle_dataset, prepare_mcconkey_duct, predict_openfoam_case, export_tbnn_openfoam, benchmark_gpu
-├── tests/                                    # 57 float64 mathematical verification & end-to-end smoke tests
+│   ├── pipelines/                            # pinn_config/evaluation, tbnn_config/runner, benchmark_suite
+│   ├── io/openfoam.py                        # Cross-platform OpenFOAM ASCII field reader/writer + optional Rust bridge
+│   ├── benchmarks/                           # Ghia et al. (1982) & duct anisotropy / 5-DoF UQ calibration metrics
+│   ├── data/                                 # pinn_sampler.py & turbulence_dataset.py (synthetic + McConkey .npz)
+│   └── utils/                                # Reproducibility (CUDA/MPS float32/CPU float64) & visualizations
+├── scripts/                                  # See scripts/README.md
+│   ├── data/                                 # download_kaggle_dataset.py, prepare_mcconkey_duct.py
+│   ├── openfoam/                             # export_tbnn_openfoam.py, predict_openfoam_case.py
+│   ├── run_benchmark_suite.py                # One-command multi-generation reproduction
+│   └── benchmark_gpu.py                      # CPU/CUDA throughput benchmark
+├── tests/                                    # 70 tests segmented into physics/, models/, solvers/, integration/
 ├── docs/                                     # Bilingual EN/PT-BR KaTeX mindmaps, conceptual guides & showcase figures
 └── run.py                                    # Unified CLI (`--list-methods`, `--method pinn|tbnn`)
 ```
