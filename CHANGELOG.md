@@ -6,9 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
-- MIT `LICENSE`, `CITATION.cff`, and `CHANGELOG.md` for open-source academic reuse.
-- Publication-grade showcase figures under `docs/assets/figures/` and redesigned flagship `README.md` with above-the-fold visual results and 2-command quickstart.
-- Interactive bilingual (EN / PT-BR) GitHub Pages landing portal at `docs/index.html`.
+- **Real McConkey et al. (2021) Square-Duct DNS Benchmark:** Kaggle CLI 2.x selective download & official CSV pair (`komegasst.csv` + `REF.csv`) ingestion for all 16 real wall-stretched 96×96 DNS cases (`Re = 1100..3500`), achieving **66.8% Frobenius RMSE reduction** (`0.6320` → `0.2097`), $R^2(b_{22}-b_{33}) = 0.6663$, and **93.5%** 5-DoF 95% UQ coverage on unseen `Re = 2000`.
+- **Chronological Generation-Indexed Architecture (Phase 0):** Organized `configs/pinn/`, `configs/turbulence/gen{0..5}_*/`, `configs/turbulence/suites/`, `src/models/{pinn,turbulence}/`, `src/pipelines/`, `scripts/{data,openfoam}/`, and `tests/{physics,models,solvers,integration}/`, with architectural rationale READMEs and a unified provenance-tracked `benchmark_suite.py` runner.
+- **Hydra + OmegaConf Config Composition:** Adopted `hydra-core>=1.3.2` with reusable `dataset/`, `features/`, `model/`, and `training/` config groups, arbitrary CLI dotlist overrides, `--print-config`, and `-m/--multirun` Cartesian sweeps.
+- **Scenario-by-Scenario Reproducibility Cookbook & Attributions:** Added `docs/REPRODUCIBILITY.md`, official Hydra citation (`Yadan2019Hydra`), and full CC BY 4.0 Kaggle/paper attribution for McConkey et al. (2021).
+- **JSON ABI v1.1 & Optional Rust Bridge:** Extended `tbnn_weights.json` export (`u_mean`, `wu2018`, Deep Ensemble UQ metadata) with `< 1e-11` float64 parity against `cfd-kernels-rs` and wired optional Rust acceleration in `src/io/openfoam.py`.
+- MIT `LICENSE`, `CITATION.cff`, `CHANGELOG.md`, publication-grade figures under `docs/assets/figures/`, and bilingual (EN / PT-BR) GitHub Pages portal at `docs/index.html`.
+
+### Fixed
+- **Mathematical & Numerical Audit Fixes:** Exact `compute_boussinesq_anisotropy` and `effective_eddy_viscosity_from_g1` for `wu2018` vs `ling2016`; conservative `split_implicit_explicit_anisotropy` guaranteeing `nu_t_eff >= 0` and exact `b_imp + b_exp == b_total` even for antidiffusive cells (`g^(1) > 0`); Wu (2018) implicit/explicit 2D DST-I solver without eddy-viscosity double-counting, optional two-way `closure_fn` coupling, and batched convergence checks; non-leaky Adam `best_state` snapshotting; 5-DoF UQ calibration with Bessel-corrected `1/(M-1)` epistemic variance; strict empty-validation `ValueError` guard; expanded suite to **75 automated `float64` & integration tests**.
 
 ## [0.1.0] - 2026-12-06
 

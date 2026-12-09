@@ -432,7 +432,7 @@ Integrating over a cell of volume $V$ and applying the divergence theorem,
 
 $$\frac{\mathrm{d}}{\mathrm{d}t}\int_V \phi\,\mathrm{d}V + \sum_f (U_j \phi - \Gamma \partial_j \phi)_f\, n_j A_f = \int_V s\,\mathrm{d}V.$$
 
-The sum runs over cell faces $f$ (area $A_f$, normal $\mathbf{n}$). Conservation is exact by construction: flux leaving one cell enters its neighbor. The numerical scheme's job is to interpolate values and gradients at faces. Pressure-velocity coupling is handled by algorithms such as **SIMPLE** (predicts velocity with the previous pressure, corrects pressure to enforce $\partial_i U_i = 0$, and iterates with under-relaxation). Within the project ecosystem, the Python OpenFOAM ASCII field bridge and TorchScript/JSON export live in `cfd-torch-labs` (`src/io/openfoam.py`, `scripts/predict_openfoam_case.py`, and `scripts/export_tbnn_openfoam.py`), while the compiled OpenFOAM C++ solver/plugin lives in the dedicated `cfd-openfoam-tbnn` repository.
+The sum runs over cell faces $f$ (area $A_f$, normal $\mathbf{n}$). Conservation is exact by construction: flux leaving one cell enters its neighbor. The numerical scheme's job is to interpolate values and gradients at faces. Pressure-velocity coupling is handled by algorithms such as **SIMPLE** (predicts velocity with the previous pressure, corrects pressure to enforce $\partial_i U_i = 0$, and iterates with under-relaxation). Within the project ecosystem, the Python OpenFOAM ASCII field bridge and TorchScript/JSON export live in `cfd-torch-labs` (`src/io/openfoam.py`, `scripts/openfoam/predict_openfoam_case.py`, and `scripts/openfoam/export_tbnn_openfoam.py`), while the compiled OpenFOAM C++ solver/plugin lives in the dedicated `cfd-openfoam-tbnn` repository.
 
 ### 10.3 A priori and a posteriori evaluation
 
@@ -443,7 +443,7 @@ The sum runs over cell faces $f$ (area $A_f$, normal $\mathbf{n}$). Conservation
 
 | Quantity | Definition | How to obtain | Where it lives |
 | :--- | :--- | :--- | :--- |
-| $\partial_j U_i$ | velocity gradient | `grad_u` $(N, 3, 3)$, convention $\partial_j U_i$; in OpenFOAM, `fvc::grad(U)` transposed | `scripts/prepare_mcconkey_duct.py` / `src/io/openfoam.py` |
+| $\partial_j U_i$ | velocity gradient | `grad_u` $(N, 3, 3)$, convention $\partial_j U_i$; in OpenFOAM, `fvc::grad(U)` transposed | `scripts/data/prepare_mcconkey_duct.py` / `src/io/openfoam.py` |
 | $S_{ij}, R_{ij}$ | symmetric and antisymmetric parts | $\frac{1}{2}(G \pm G^T)$, scaled via `ling2016` ($k/\varepsilon$) or `wu2018` | `src/physics/turbulence/kinematics.py` |
 | $k$ | $\frac{1}{2}\overline{u'_i u'_i}$ | DNS: $\frac{1}{2}\operatorname{tr}$ of Reynolds stress; RANS: model variable. `k_ref` (DNS) and `k` (RANS) | dataset |
 | $\varepsilon$ | dissipation | RANS: `epsilon` field; DNS: from $k$ budget (`REF.csv` has no $\varepsilon$ column) | dataset |
