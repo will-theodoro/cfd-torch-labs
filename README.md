@@ -227,6 +227,47 @@ The formulations, tensor bases, benchmarks, and probabilistic architectures impl
 - **Tancik, M., Srinivasan, P. P., Mildenhall, B., Fridovich-Keil, S., Raghavan, N., Singhal, U., Ramamoorthi, R., Barron, J. T., & Ng, R. (2020).** *Fourier features let networks learn high frequency functions in low dimensional domains.* Advances in Neural Information Processing Systems (NeurIPS), 33.
 - **Wang, S., Teng, Y., & Perdikaris, P. (2021).** *Understanding and mitigating gradient flow pathologies in physics-informed neural networks.* SIAM Journal on Scientific Computing, 43(5), A3055–A3081.
 
+### Configuration & Reproducibility Frameworks
+- **Yadan, O. (2019).** *Hydra - A framework for elegantly configuring complex applications.* GitHub. [github.com/hydra-ecosystem/hydra](https://github.com/hydra-ecosystem/hydra)
+
+---
+
+## Datasets & Attribution
+
+Every external dataset used in benchmarks is documented here with full license attribution and never redistributed inside this repository.
+
+### McConkey et al. (2021) — *A curated dataset for data-driven turbulence modelling*
+Created by **Ryley McConkey, Eugene Yee, and Fue-Sang Lien** (University of Waterloo):
+
+- **Source (Kaggle):** [ryleymcconkey/ml-turbulence-dataset](https://www.kaggle.com/datasets/ryleymcconkey/ml-turbulence-dataset) (DOI: `10.34740/kaggle/dsv/2637500`)
+- **Original Paper:** McConkey, R., Yee, E., & Lien, F.-S. (2021). *A curated dataset for data-driven turbulence modelling*. Scientific Data, 8(1), 255. DOI: [10.1038/s41597-021-01034-2](https://doi.org/10.1038/s41597-021-01034-2)
+- **Data License:** [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/)
+- **Modifications:** The original data are **not redistributed** in this repository. Users fetch the raw CSVs directly from Kaggle; local scripts (`scripts/data/prepare_mcconkey_duct.py`) filter flow cases, convert fields into Pope/Ling tensor conventions, compute nondimensional invariants, and pack arrays into local git-ignored `.npz` tensors for PyTorch training.
+
+> **Licensing Note:** The MIT license of this repository applies exclusively to its source code. Each external dataset remains governed by its original license (e.g., CC BY 4.0 for McConkey et al., 2021).
+
+```bibtex
+@article{mcconkey2021curated,
+  title={A curated dataset for data-driven turbulence modelling},
+  author={McConkey, Ryley and Yee, Eugene and Lien, Fue-Sang},
+  journal={Scientific Data},
+  volume={8},
+  number={1},
+  pages={255},
+  year={2021},
+  publisher={Nature Publishing Group},
+  doi={10.1038/s41597-021-01034-2}
+}
+
+@Misc{Yadan2019Hydra,
+  author =       {Omry Yadan},
+  title =        {Hydra - A framework for elegantly configuring complex applications},
+  howpublished = {Github},
+  year =         {2019},
+  url =          {https://github.com/hydra-ecosystem/hydra}
+}
+```
+
 ---
 
 ## Citation & License
