@@ -1,0 +1,15 @@
+# Synthetic square-duct training schedule (fast GPU/CPU run + 2D DST-I solver)
+dtype: "float32"
+epochs: 120
+batch_size: 256
+lr: 2.0e-3
+min_lr: 1.0e-5
+weight_decay: 1.0e-5
+beta_nll: 0.5
+lambda_realizability: 1.0
+lambda_coeff_l2: 1.0e-5
+grad_clip: 5.0
+enforce_realizability_eval: true
+run_aposteriori_solver: true
+aposteriori_max_iter: 2500
+log_every: 20

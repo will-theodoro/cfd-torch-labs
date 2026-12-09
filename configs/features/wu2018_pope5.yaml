@@ -1,0 +1,6 @@
+# Wu, Xiao & Paterson (2018) norm-bounded scaling + 5 Pope invariants
+scaling: "wu2018"
+invariant_set: "pope5"
+invariant_norm: "signed_log"
+max_norm: null
+standardize: true

@@ -9,6 +9,8 @@ from typing import Any, Literal
 
 import yaml
 
+from src.pipelines.hydra_utils import load_hydra_yaml
+
 FormulationType = Literal["primitive", "streamfunction"]
 SamplingMethod = Literal["sobol", "lhs", "uniform"]
 ArchitectureType = Literal["mlp", "modified_mlp"]
@@ -285,13 +287,9 @@ def config_to_dict(cfg: ExperimentConfig) -> dict[str, Any]:
     return asdict(cfg)
 
 
-def load_config(path: str | Path) -> ExperimentConfig:
-    """Load and validate an ExperimentConfig from a YAML file."""
-    cfg_path = Path(path)
-    if not cfg_path.exists():
-        raise FileNotFoundError(f"Configuration file not found: {cfg_path}")
-    with cfg_path.open("r", encoding="utf-8") as fh:
-        raw = yaml.safe_load(fh) or {}
+def load_config(path: str | Path, overrides: list[str] | None = None) -> ExperimentConfig:
+    """Load and validate an ExperimentConfig via Hydra Compose / OmegaConf."""
+    raw = load_hydra_yaml(path, overrides=overrides)
     return config_from_dict(raw)
 
 

@@ -1,40 +1,16 @@
+# @package _global_
+# Gen 2a — Boussinesq-Anchored ResidualTBNN (Wu 2018 scaling + Lumley realizability)
+defaults:
+  - /dataset: duct_synthetic
+  - /features: wu2018_pope5
+  - /model: residual_tbnn
+  - /training: tbnn_synthetic
+  - _self_
+
 experiment_name: "tbnn_residual_realizable_duct"
 seed: 42
 deterministic: false
 output_root: "outputs/runs"
 
-dataset:
-  source: "synthetic_duct"
-  train_reynolds: [1800.0, 2500.0, 3500.0]
-  val_reynolds: [2900.0]
-  test_reynolds: [2000.0]
-  synthetic_grid_size: 48
-
-features:
-  scaling: "wu2018"            # Norm-bounded scaling S / (||S||_F + eps/k)
-  invariant_norm: "signed_log" # sign(lambda) * log(1 + |lambda|)
-  max_norm: null
-  standardize: true
-
-model:
-  name: "residual_tbnn"        # Post-2016 Boussinesq-anchored residual TBNN
-  n_invariants: 5
-  n_basis: 10
-  hidden_dim: 64
-  num_blocks: 4
-  activation: "silu"
-  dropout: 0.0
-  c_mu: 0.09
-
 training:
-  dtype: "float32"
-  epochs: 120
-  batch_size: 256
-  lr: 2.0e-3
-  min_lr: 1.0e-5
-  weight_decay: 1.0e-5
-  lambda_realizability: 1.0    # Differentiable Lumley realizability penalty
-  lambda_coeff_l2: 1.0e-5
-  grad_clip: 5.0
-  enforce_realizability_eval: true
-  log_every: 20
+  run_aposteriori_solver: false

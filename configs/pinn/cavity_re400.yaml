@@ -1,3 +1,4 @@
+# @package _global_
 experiment_name: "cavity_re400_primitive"
 seed: 42
 deterministic: false

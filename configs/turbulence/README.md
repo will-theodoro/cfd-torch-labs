@@ -29,13 +29,18 @@ Organizing configurations chronologically by scientific generation guarantees th
 
 > For full from-scratch setup (installing `uv`, GPU/CPU/MPS configuration, Kaggle McConkey DNS download/conversion, OpenFOAM export, and troubleshooting), see **[`docs/REPRODUCIBILITY.md`](../../docs/REPRODUCIBILITY.md)**.
 
-### Single Generation
+### Single Generation (with Optional Hydra Overrides)
 ```bash
 # Gen 1 — Classic Ling et al. (2016) on synthetic square duct
 uv run python run.py --method tbnn --config configs/turbulence/gen1_ling2016/ling2016_duct_synthetic.yaml
 
-# Gen 2 — Wu (2018) 47-invariant Deep Ensemble UQ on real McConkey DNS (requires prepared .npz data)
-uv run python run.py --method tbnn --config configs/turbulence/gen2_wu2018_2019_uq/wu2018_47inv_ensemble_uq_mcconkey_duct.yaml
+# Gen 2 — Wu (2018) 47-invariant Deep Ensemble UQ on real McConkey DNS + Hydra CLI overrides
+uv run python run.py --method tbnn \
+  --config configs/turbulence/gen2_wu2018_2019_uq/wu2018_47inv_ensemble_uq_mcconkey_duct.yaml \
+  training.lr=1e-3 seed=7
+
+# Compose any Hydra combination on the fly (dataset x features x model x training)
+uv run python run.py --method tbnn dataset=mcconkey_duct features=wu2018_wu47 model=residual_tbnn training=tbnn_mcconkey_dns
 ```
 
 ### Multi-Generation Suite (Unified Comparison Table)

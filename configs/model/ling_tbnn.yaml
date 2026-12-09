@@ -1,0 +1,9 @@
+# Gen 1 — Classic Ling, Kurzawski & Templeton (2016) 8 x 30 tanh MLP
+name: "ling_tbnn"
+n_invariants: null  # Auto-inferred from features.invariant_set
+n_basis: 10
+hidden_dim: 30
+num_layers: 8
+activation: "tanh"
+dropout: 0.0
+c_mu: 0.09

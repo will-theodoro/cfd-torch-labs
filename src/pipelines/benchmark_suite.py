@@ -20,7 +20,7 @@ from typing import Any
 
 import yaml
 
-from src.pipelines.tbnn_config import load_tbnn_config
+from src.pipelines.tbnn_config import load_tbnn_config, tbnn_config_to_dict
 from src.pipelines.tbnn_runner import train_tbnn
 from src.utils.reproducibility import collect_environment_metadata, resolve_device
 
@@ -32,6 +32,7 @@ class SuiteEntry:
     label: str
     generation: str
     config: str
+    overrides: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -57,6 +58,7 @@ def load_suite_config(path: str | Path) -> BenchmarkSuiteConfig:
             label=str(item["label"]),
             generation=str(item["generation"]),
             config=str(item["config"]),
+            overrides=tuple(str(ov) for ov in (item.get("overrides") or [])),
         )
         for item in entries_raw
     )
@@ -71,6 +73,11 @@ def load_suite_config(path: str | Path) -> BenchmarkSuiteConfig:
 
 def _sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _sha256_resolved_dict(payload: dict[str, Any]) -> str:
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
 
 
 def _format_markdown_table(rows: list[dict[str, Any]]) -> str:
@@ -115,7 +122,7 @@ def run_benchmark_suite(
 
     for idx, entry in enumerate(suite.entries, start=1):
         cfg_path = Path(entry.config)
-        cfg = load_tbnn_config(cfg_path)
+        cfg = load_tbnn_config(cfg_path, overrides=list(entry.overrides) or None)
         if effective_seed is not None:
             cfg.seed = effective_seed
         if epochs_override is not None:
@@ -123,6 +130,7 @@ def run_benchmark_suite(
             cfg.training.log_every = min(cfg.training.log_every, max(cfg.training.epochs, 1))
         if disable_aposteriori:
             cfg.training.run_aposteriori_solver = False
+        resolved_sha = _sha256_resolved_dict(tbnn_config_to_dict(cfg))
 
         entry_dir = suite_dir / f"{idx:02d}_{entry.generation}_{cfg.model.name}"
         t0 = time.perf_counter()
@@ -139,7 +147,8 @@ def run_benchmark_suite(
                 "label": entry.label,
                 "generation": entry.generation,
                 "config_path": str(cfg_path),
-                "config_sha256": _sha256_file(cfg_path),
+                "overrides": list(entry.overrides),
+                "config_sha256": resolved_sha,
                 "model": metrics["model"],
                 "invariant_set": metrics["invariant_set"],
                 "scaling": metrics["scaling"],
