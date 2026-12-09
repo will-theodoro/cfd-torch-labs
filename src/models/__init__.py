@@ -9,6 +9,7 @@ from src.models.turbulence import (
     LingTBNN,
     ResidualTBNN,
     TBNNUncertaintyPrediction,
+    Wu2019OptimalNutTBNN,
 )
 
 __all__ = [
@@ -21,5 +22,6 @@ __all__ = [
     "LingTBNN",
     "ResidualTBNN",
     "TBNNUncertaintyPrediction",
+    "Wu2019OptimalNutTBNN",
     "build_model",
 ]

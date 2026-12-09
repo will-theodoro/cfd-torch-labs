@@ -81,6 +81,14 @@ $$\hat{b}_{ij} = \underbrace{-\frac{\nu_t^{\text{eff}}}{k}\bar{S}_{ij}}_{b^{\tex
 
 Na arquitetura `ResidualTBNN` (`src/models/turbulence/wu2018_residual.py`), a cabeça de saída é inicializada em zero e somada à âncora física $g^{\text{Bous}} = (-C_\mu, 0, \dots, 0)$, de modo que o treino inicia exatamente no equilíbrio estável de Boussinesq.
 
+### 3.4 Viscosidade turbulenta ótima $\nu_t^*$ e condicionamento (Wu, Xiao, Sun & Wang 2019)
+
+Wu et al. (2019) demonstraram que injetar diretamente tensões de Reynolds previstas por redes neurais no lado direito das equações RANS pode gerar sistemas mal condicionados em números de Reynolds moderados e altos. A solução consiste em projetar a anisotropia alvo $b_{\text{ref}}$ sobre a taxa de deformação $\bar{S}$ para extrair a **viscosidade turbulenta ótima não negativa** (`compute_optimal_eddy_viscosity` em `src/physics/turbulence/kinematics.py`):
+
+$$\nu_t^* = \max\!\left(-\frac{k\,\langle b_{\text{ref}}, \bar{S}\rangle_F}{\|\bar{S}\|_F^2},\, 0\right), \qquad b^{\text{opt-lin}} = -\frac{\nu_t^*}{k}\bar{S}, \qquad b^{\perp,*} = b_{\text{ref}} - b^{\text{opt-lin}}, \qquad \langle b^{\perp,*}, \bar{S}\rangle_F = 0.$$
+
+A arquitetura `Wu2019OptimalNutTBNN` (`src/models/turbulence/wu2019_optimal_nut.py`) acopla duas cabeças $SO(3)$-equivariantes: uma cabeça estritamente difusiva (`softplus`, $g^{(1)} \le 0$) ancorada em $-C_\mu$ para o termo implícito $b^{\text{opt-lin}}$, e uma cabeça ortogonalizada via Gram–Schmidt para $b^\perp$ ($\langle b^\perp, \bar{S}\rangle_F < 10^{-12}$ em `float64`), avaliada com as métricas de condicionamento `evaluate_wu2019_conditioning` no benchmark **Leave-Geometry-Out** (treino em 4 famílias geométricas de McConkey et al. 2021 e teste em 73.755 células inéditas de `periodic_hills`), onde `Wu2019OptimalNutTBNN` alcança o menor erro na parcela implícita ($b^{\text{opt}}$ RMSE `0,0568`, 29,6% melhor que `ResidualTBNN` e 51,7% melhor que `LingTBNN`) e `DeepEnsembleTBNN` reduz o RMSE global em **28,8%** (`0,2770` $\to$ `0,1973`) com **83,8%** de cobertura UQ 95% [M].
+
 ## Evolução 2: Realizabilidade diferenciável e quantificação de incerteza (UQ)
 
 ### 4.1 Penalização diferenciável no triângulo de Lumley
@@ -130,3 +138,4 @@ Os modelos treinados são exportados via `scripts/openfoam/export_tbnn_openfoam.
 * **Seitzer, M., Tavakoli, A., Antic, D., & Martius, G. (2022).** On the pitfalls of heteroscedastic uncertainty estimation with probabilistic neural networks. *ICLR*.
 * **Spencer, A. J. M. (1971).** Theory of invariants. In *Continuum Physics*, Vol. I (ed. A. C. Eringen), Academic Press, 239–353.
 * **Wu, J.-L., Xiao, H., & Paterson, E. G. (2018).** Physics-informed machine learning approach for augmenting turbulence models: A comprehensive framework. *Physical Review Fluids*, 3(7), 074602.
+* **Wu, J., Xiao, H., Sun, R., & Wang, Q. (2019).** Reynolds-averaged Navier–Stokes equations with explicit data-driven Reynolds stress closure can be ill-conditioned. *Journal of Fluid Mechanics*, 869, 553–586.

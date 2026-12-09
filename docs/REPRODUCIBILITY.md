@@ -44,12 +44,12 @@ uv run python scripts/benchmark_gpu.py
 
 Use this scenario to verify all physics operators, $SO(3)$ equivariance, Lumley realizability, conservative $g^{(1)} > 0$ implicit/explicit splitting, and the full TBNN training pipeline **without downloading external datasets**.
 
-### Step 1: Run the `float64` Verification & Unit Test Suite (75 Tests)
+### Step 1: Run the `float64` Verification & Unit Test Suite (80 Tests)
 ```bash
 uv run ruff check .
 uv run pytest -v
 ```
-Expected result: `All checks passed!` and `75 passed` across `tests/physics/`, `tests/models/`, `tests/solvers/`, and `tests/integration/`.
+Expected result: `All checks passed!` and `80 passed` across `tests/physics/`, `tests/models/`, `tests/solvers/`, and `tests/integration/`.
 
 ### Step 2: Run a Single Synthetic TBNN Generation
 ```bash
@@ -109,8 +109,8 @@ uv run python scripts/data/download_kaggle_dataset.py --dataset mcconkey-turbule
 ```
 Verify that `data/processed/square_duct/duct_Re1100.npz` through `duct_Re3500.npz` (16 cases, 9,216 cells each) were created.
 
-### Step 3: Train & Evaluate Real DNS Closures
-Run a single generation:
+### Step 3: Train & Evaluate Real DNS Closures (Leave-Re-Out & Leave-Geometry-Out)
+Run a single generation on `square_duct` (Leave-Re-Out):
 ```bash
 # Gen 1 — Ling et al. (2016) on real McConkey DNS
 uv run python run.py --method tbnn \
@@ -120,10 +120,21 @@ uv run python run.py --method tbnn \
 uv run python run.py --method tbnn \
   --config configs/turbulence/gen2_wu2018_2019_uq/wu2018_47inv_ensemble_uq_mcconkey_duct.yaml
 ```
-Or reproduce the full cross-generation table in one command:
+Or convert **all 38 McConkey cases across all 6 flow families** (`square_duct`, `periodic_hills`, `parametric_bumps`, `converging_diverging_channel`, `curved_backward_facing_step`, `flat_plate`) and run the **Leave-Geometry-Out** benchmark on 100% unseen separated `periodic_hills`:
 ```bash
+# Convert all 6 flow families from the same downloaded CSV pair
+uv run python scripts/data/prepare_mcconkey_all.py \
+  --raw-dir data/raw/mcconkey \
+  --output-dir data/processed \
+  --rans-model komegasst
+
+# Run Wu (2019) Optimal Eddy-Viscosity TBNN on unseen Periodic Hills
+uv run python run.py --method tbnn \
+  --config configs/turbulence/gen2_wu2018_2019_uq/wu2019_optimal_nut_mcconkey_lgo_hills.yaml
+
+# Or reproduce the full cross-generation Leave-Geometry-Out table (Gen 1 -> Gen 2c) in one command:
 uv run python scripts/run_benchmark_suite.py \
-  --suite configs/turbulence/suites/leave_re_out_mcconkey_duct.yaml
+  --suite configs/turbulence/suites/leave_geometry_out_mcconkey_hills.yaml
 ```
 
 ### Step 4: Inspect Generated Artifacts

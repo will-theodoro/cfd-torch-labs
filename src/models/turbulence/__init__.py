@@ -8,6 +8,7 @@ from src.models.turbulence.uq_ensemble import (
     TBNNUncertaintyPrediction,
 )
 from src.models.turbulence.wu2018_residual import ResidualTBNN, _ResidualBlock
+from src.models.turbulence.wu2019_optimal_nut import Wu2019OptimalNutTBNN
 
 __all__ = [
     "BaseTBNN",
@@ -17,6 +18,7 @@ __all__ = [
     "LingTBNN",
     "ResidualTBNN",
     "TBNNUncertaintyPrediction",
+    "Wu2019OptimalNutTBNN",
     "_ResidualBlock",
     "_make_activation",
 ]

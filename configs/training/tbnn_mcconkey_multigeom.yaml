@@ -1,0 +1,17 @@
+# Multi-geometry McConkey (2021) training schedule with inverse-geometry-frequency balancing
+dtype: "float32"
+epochs: 40
+batch_size: 4096
+lr: 1.5e-3
+min_lr: 1.0e-5
+weight_decay: 1.0e-4
+beta_nll: 0.5
+lambda_realizability: 1.0
+lambda_coeff_l2: 1.0e-4
+lambda_nut_star: 1.0
+lambda_b_perp: 1.0
+balance_geometries: true
+grad_clip: 5.0
+enforce_realizability_eval: true
+run_aposteriori_solver: false
+log_every: 10

@@ -2,6 +2,7 @@
 
 from src.physics.turbulence.kinematics import (
     compute_boussinesq_anisotropy,
+    compute_optimal_eddy_viscosity,
     decompose_velocity_gradient,
     effective_eddy_viscosity_from_g1,
     from_openfoam_grad,
@@ -38,6 +39,7 @@ __all__ = [
     "barycentric_coordinates",
     "barycentric_triangle_xy",
     "compute_boussinesq_anisotropy",
+    "compute_optimal_eddy_viscosity",
     "compute_pope_invariants",
     "compute_pope_tensor_basis",
     "compute_wu2018_invariants",
