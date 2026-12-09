@@ -1,0 +1,38 @@
+# Unified Leave-Geometry-Out Benchmark Suite — Unseen McConkey et al. (2021) Periodic Hills
+# Requires prepared multi-geometry .npz files (scripts/data/prepare_mcconkey_all.py)
+suite_name: "leave_geometry_out_mcconkey_hills"
+description: "Cross-geometry generalization on 100% unseen Periodic Hills (5 steepness cases, 73,755 separated-flow cells) trained on 4 distinct McConkey flow families."
+output_root: "outputs/runs"
+seed_override: 42
+
+entries:
+  - label: "Gen 1 — LingTBNN (2016, Pope-5)"
+    generation: "gen1_ling2016"
+    config: "configs/config.yaml"
+    overrides:
+      - "dataset=mcconkey_lgo_periodic_hills"
+      - "features=pope5_ling2016"
+      - "model=ling_tbnn"
+      - "training=tbnn_mcconkey_multigeom"
+      - "experiment_name=lgo_hills_gen1_ling2016"
+  - label: "Gen 2a — ResidualTBNN (Wu-2018, 47-inv)"
+    generation: "gen2_wu2018_2019_uq"
+    config: "configs/config.yaml"
+    overrides:
+      - "dataset=mcconkey_lgo_periodic_hills"
+      - "features=wu2018_wu47"
+      - "model=residual_tbnn"
+      - "training=tbnn_mcconkey_multigeom"
+      - "experiment_name=lgo_hills_gen2a_wu2018"
+  - label: "Gen 2b — Wu2019OptimalNutTBNN (Wu-2019 nu_t* + ortho b_perp)"
+    generation: "gen2_wu2018_2019_uq"
+    config: "configs/turbulence/gen2_wu2018_2019_uq/wu2019_optimal_nut_mcconkey_lgo_hills.yaml"
+  - label: "Gen 2c — DeepEnsembleTBNN (Wu-47 + UQ)"
+    generation: "gen2_wu2018_2019_uq"
+    config: "configs/config.yaml"
+    overrides:
+      - "dataset=mcconkey_lgo_periodic_hills"
+      - "features=wu2018_wu47"
+      - "model=ensemble_tbnn"
+      - "training=tbnn_mcconkey_multigeom"
+      - "experiment_name=lgo_hills_gen2c_ensemble_uq"

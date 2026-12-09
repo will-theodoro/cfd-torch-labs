@@ -5,7 +5,8 @@ Standalone CLI helpers grouped by operational domain so researchers can run data
 ## Organization
 - **[`scripts/data/`](./data/):** Dataset acquisition and preprocessing pipelines.
   - `download_kaggle_dataset.py` — Kaggle CLI 2.x selective download for McConkey et al. (2021).
-  - `prepare_mcconkey_duct.py` — Official CSV pair (`komegasst.csv` + `REF.csv`) conversion into normalized `.npz` cases.
+  - `prepare_mcconkey_duct.py` — Official CSV pair (`komegasst.csv` + `REF.csv`) conversion for the 16 square-duct DNS cases.
+  - `prepare_mcconkey_all.py` — Full multi-geometry ingestion converting all 38 real McConkey DNS/LES cases across 6 flow families (`square_duct`, `periodic_hills`, `parametric_bumps`, `converging_diverging_channel`, `curved_backward_facing_step`, `flat_plate`) into `data/processed/<geometry>/` with `mcconkey_manifest.json`.
 - **[`scripts/openfoam/`](./openfoam/):** OpenFOAM & Rust/C++ deployment bridge.
   - `export_tbnn_openfoam.py` — Exports trained checkpoints into TorchScript (`tbnn_openfoam.pt`) and portable JSON ABI v1.1 (`tbnn_weights.json`) consumed by `cfd-kernels-rs` and `cfd-openfoam-tbnn`.
   - `predict_openfoam_case.py` — Runs *a priori* TBNN inference directly on an OpenFOAM ASCII time directory (`gradU`, `k`, `epsilon`/`omega`).

@@ -7,6 +7,7 @@ from typing import Any
 import numpy as np
 import torch
 
+from src.physics.turbulence.kinematics import compute_optimal_eddy_viscosity
 from src.physics.turbulence.realizability import (
     realizability_violation_rate,
     reynolds_stress_from_anisotropy,
@@ -187,4 +188,60 @@ def evaluate_uq_calibration(
         "mean_epistemic_std": float(np.mean(epi_ind)),
         "mean_aleatoric_std": float(np.mean(alea_ind)),
         "error_uncertainty_corr": corr,
+    }
+
+
+def evaluate_wu2019_conditioning(
+    b_pred: torch.Tensor,
+    b_imp_pred: torch.Tensor,
+    b_exp_pred: torch.Tensor,
+    nu_t_pred: torch.Tensor,
+    b_ref: torch.Tensor,
+    grad_u: torch.Tensor,
+    k: torch.Tensor,
+) -> dict[str, float]:
+    """Evaluate Wu et al. (2019) optimal eddy-viscosity accuracy and conditioning diagnostics.
+
+    Compares predicted implicit/explicit decomposition ``(nu_t_pred, b_imp_pred, b_exp_pred)``
+    against the exact DNS optimal projection ``(nu_t*, b_opt_lin, b_perp*)``:
+      - ``b_opt_lin_rmse``: Frobenius RMSE of the implicit linear part vs ``-(nu_t*/k) S``
+      - ``b_perp_rmse``: Frobenius RMSE of the explicit nonlinear part vs ``b_perp*``
+      - ``log_nut_star_rmse``: scale-invariant RMSE of ``log(1 + nu_t / nu_scale)``
+      - ``pred_explicit_anisotropy_ratio`` / ``ref_explicit_anisotropy_ratio``:
+        ``||b_exp||_F / (||b||_F + eps)``, a local RANS conditioning proxy (lower/closer to
+        DNS indicates less explicit forcing amplification in coupled momentum solvers).
+    """
+    b_ref_d = b_ref.detach().cpu().double()
+    grad_u_d = grad_u.detach().cpu().double()
+    k_d = k.detach().cpu().double()
+
+    nu_t_star, b_opt_lin, b_perp_star = compute_optimal_eddy_viscosity(b_ref_d, grad_u_d, k_d)
+
+    b_pred_d = b_pred.detach().cpu().double()
+    b_imp_d = b_imp_pred.detach().cpu().double()
+    b_exp_d = b_exp_pred.detach().cpu().double()
+    nu_t_p = nu_t_pred.detach().cpu().double().reshape(nu_t_star.shape).clamp_min(0.0)
+
+    b_opt_lin_rmse = float(torch.sqrt(torch.mean(torch.sum((b_imp_d - b_opt_lin) ** 2, dim=(-2, -1)))))
+    b_perp_rmse = float(torch.sqrt(torch.mean(torch.sum((b_exp_d - b_perp_star) ** 2, dim=(-2, -1)))))
+
+    nu_scale = float(torch.median(nu_t_star[nu_t_star > 0.0]).item()) if torch.any(nu_t_star > 0.0) else 1.0
+    nu_scale = max(nu_scale, 1e-12)
+    log_nut_rmse = float(
+        torch.sqrt(torch.mean((torch.log1p(nu_t_p / nu_scale) - torch.log1p(nu_t_star / nu_scale)) ** 2))
+    )
+
+    pred_b_norm = torch.linalg.matrix_norm(b_pred_d, ord="fro")
+    pred_exp_norm = torch.linalg.matrix_norm(b_exp_d, ord="fro")
+    ref_b_norm = torch.linalg.matrix_norm(b_ref_d, ord="fro")
+    ref_exp_norm = torch.linalg.matrix_norm(b_perp_star, ord="fro")
+
+    pred_ratio = float(torch.mean(pred_exp_norm / (pred_b_norm + 1e-8)).item())
+    ref_ratio = float(torch.mean(ref_exp_norm / (ref_b_norm + 1e-8)).item())
+    return {
+        "b_opt_lin_rmse": b_opt_lin_rmse,
+        "b_perp_rmse": b_perp_rmse,
+        "log_nut_star_rmse": log_nut_rmse,
+        "pred_explicit_anisotropy_ratio": pred_ratio,
+        "ref_explicit_anisotropy_ratio": ref_ratio,
     }

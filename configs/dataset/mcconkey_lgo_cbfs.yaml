@@ -1,0 +1,28 @@
+# Real McConkey et al. (2021) Leave-Geometry-Out Benchmark #2: Unseen Curved Backward-Facing Step
+# Train on 4 distinct flow families (square_duct, periodic_hills, parametric_bumps, convdiv),
+# validate on held-out cases from training families, test on 100% unseen cbfs13700.
+source: "npz"
+split_protocol: "leave_geometry_out"
+train_files:
+  - "data/processed/square_duct/duct_Re1100.npz"
+  - "data/processed/square_duct/duct_Re1500.npz"
+  - "data/processed/square_duct/duct_Re1800.npz"
+  - "data/processed/square_duct/duct_Re2600.npz"
+  - "data/processed/square_duct/duct_Re3500.npz"
+  - "data/processed/periodic_hills/phll_case_0p5.npz"
+  - "data/processed/periodic_hills/phll_case_0p8.npz"
+  - "data/processed/periodic_hills/phll_case_1p2.npz"
+  - "data/processed/periodic_hills/phll_case_1p5.npz"
+  - "data/processed/parametric_bumps/bump_h20.npz"
+  - "data/processed/parametric_bumps/bump_h26.npz"
+  - "data/processed/parametric_bumps/bump_h38.npz"
+  - "data/processed/parametric_bumps/bump_h42.npz"
+  - "data/processed/converging_diverging_channel/convdiv12600.npz"
+val_files:
+  - "data/processed/square_duct/duct_Re2900.npz"
+  - "data/processed/periodic_hills/phll_case_1p0.npz"
+  - "data/processed/parametric_bumps/bump_h31.npz"
+  - "data/processed/converging_diverging_channel/convdiv20580.npz"
+test_files:
+  - "data/processed/curved_backward_facing_step/cbfs13700.npz"
+openfoam_grad: false

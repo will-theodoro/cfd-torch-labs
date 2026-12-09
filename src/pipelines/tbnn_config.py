@@ -11,6 +11,7 @@ import yaml
 from src.pipelines.hydra_utils import load_hydra_yaml
 
 DatasetSource = Literal["synthetic_duct", "npz"]
+SplitProtocol = Literal["leave_re_out", "leave_geometry_out"]
 ScalingMode = Literal["ling2016", "wu2018"]
 InvariantSet = Literal["pope5", "wu47"]
 InvariantNormMode = Literal["rational", "signed_log", "none"]
@@ -18,6 +19,7 @@ TBNNModelName = Literal[
     "boussinesq",
     "ling_tbnn",
     "residual_tbnn",
+    "wu2019_optimal_nut",
     "heteroscedastic_tbnn",
     "ensemble_tbnn",
 ]
@@ -26,6 +28,7 @@ VALID_TBNN_MODELS = (
     "boussinesq",
     "ling_tbnn",
     "residual_tbnn",
+    "wu2019_optimal_nut",
     "heteroscedastic_tbnn",
     "ensemble_tbnn",
 )
@@ -44,10 +47,15 @@ class TBNNDatasetConfig:
     val_files: list[str] = field(default_factory=list)
     test_files: list[str] = field(default_factory=list)
     openfoam_grad: bool = False
+    split_protocol: SplitProtocol = "leave_re_out"
 
     def __post_init__(self) -> None:
         if self.source not in ("synthetic_duct", "npz"):
             raise ValueError(f"dataset.source must be 'synthetic_duct' or 'npz', got {self.source!r}")
+        if self.split_protocol not in ("leave_re_out", "leave_geometry_out"):
+            raise ValueError(
+                f"dataset.split_protocol must be 'leave_re_out' or 'leave_geometry_out', got {self.split_protocol!r}"
+            )
         if self.source == "synthetic_duct":
             if not self.train_reynolds or not self.test_reynolds:
                 raise ValueError("synthetic_duct requires non-empty train_reynolds and test_reynolds")
@@ -123,6 +131,9 @@ class TBNNTrainingConfig:
     beta_nll: float = 0.5
     lambda_realizability: float = 0.0
     lambda_coeff_l2: float = 0.0
+    lambda_nut_star: float = 1.0  # Wu (2019) optimal-linear head loss weight
+    lambda_b_perp: float = 1.0  # Wu (2019) orthogonal-anisotropy head loss weight
+    balance_geometries: bool = False  # Inverse-geometry-frequency WeightedRandomSampler
     grad_clip: float | None = 5.0
     enforce_realizability_eval: bool = True
     run_aposteriori_solver: bool = True

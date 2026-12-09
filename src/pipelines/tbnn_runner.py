@@ -13,20 +13,28 @@ from typing import Any
 
 import numpy as np
 import torch
-from torch.utils.data import DataLoader, TensorDataset
+from torch.utils.data import TensorDataset
 
 from src.benchmarks.duct_anisotropy import (
     evaluate_anisotropy_predictions,
     evaluate_uq_calibration,
+    evaluate_wu2019_conditioning,
 )
 from src.core.registry import MODEL_REGISTRY
 from src.data.turbulence_dataset import (
     TurbulenceCase,
+    compute_geometry_sample_weights,
     generate_synthetic_square_duct_case,
     load_npz_case,
     prepare_tbnn_features,
+    validate_physical_split,
 )
-from src.models.turbulence import BaseTBNN, DeepEnsembleTBNN, HeteroscedasticTBNN
+from src.models.turbulence import (
+    BaseTBNN,
+    DeepEnsembleTBNN,
+    HeteroscedasticTBNN,
+    Wu2019OptimalNutTBNN,
+)
 from src.physics.turbulence.kinematics import (
     compute_boussinesq_anisotropy,
     decompose_velocity_gradient,
@@ -85,7 +93,7 @@ def build_tbnn_model(cfg: TBNNExperimentConfig) -> BaseTBNN:
             activation=m.activation,
             dropout=m.dropout,
         )
-    if m.name == "residual_tbnn":
+    if m.name in ("residual_tbnn", "wu2019_optimal_nut"):
         return model_cls(
             n_invariants=m.n_invariants,
             n_basis=m.n_basis,
@@ -245,6 +253,7 @@ def _load_split_cases(
             )
             for re in ds.test_reynolds
         ]
+        validate_physical_split(train_cases, val_cases, test_cases, protocol=ds.split_protocol)
         return train_cases, val_cases, test_cases
 
     if not ds.val_files:
@@ -255,6 +264,7 @@ def _load_split_cases(
     train_cases = [load_npz_case(p, openfoam_grad=ds.openfoam_grad) for p in ds.train_files]
     val_cases = [load_npz_case(p, openfoam_grad=ds.openfoam_grad) for p in ds.val_files]
     test_cases = [load_npz_case(p, openfoam_grad=ds.openfoam_grad) for p in ds.test_files]
+    validate_physical_split(train_cases, val_cases, test_cases, protocol=ds.split_protocol)
     return train_cases, val_cases, test_cases
 
 
@@ -262,20 +272,22 @@ def _predict_dataset(
     model: BaseTBNN,
     dataset: TensorDataset,
     device: torch.device,
-    batch_size: int = 2048,
+    batch_size: int = 8192,
     enforce_realizability: bool = False,
 ) -> dict[str, torch.Tensor]:
-    """Run batched inference returning b_pred (and UQ stds when supported) on CPU."""
+    """Run vectorized batched inference returning b_pred (and UQ stds when supported) on CPU."""
     model.eval()
-    loader = DataLoader(dataset, batch_size=batch_size, shuffle=False)
-    preds, refs, ks = [], [], []
+    inv_all, basis_all, b_ref_all, k_all = dataset.tensors
+    n_total = inv_all.shape[0]
+    preds: list[torch.Tensor] = []
     epi_stds, alea_stds, tot_stds = [], [], []
     uq = _is_uq_model(model)
 
     with torch.no_grad():
-        for inv, basis, b_ref, k in loader:
-            inv_d = inv.to(device)
-            basis_d = basis.to(device)
+        for start in range(0, n_total, batch_size):
+            end = min(start + batch_size, n_total)
+            inv_d = inv_all[start:end].to(device)
+            basis_d = basis_all[start:end].to(device)
             if uq:
                 assert isinstance(model, (HeteroscedasticTBNN, DeepEnsembleTBNN))
                 out = model.predict_with_uncertainty(
@@ -288,13 +300,11 @@ def _predict_dataset(
             else:
                 b_hat = model(inv_d, basis_d, enforce_realizability=enforce_realizability)
                 preds.append(b_hat.cpu())
-            refs.append(b_ref.cpu())
-            ks.append(k.cpu())
 
     result: dict[str, torch.Tensor] = {
         "b_pred": torch.cat(preds, dim=0),
-        "b_ref": torch.cat(refs, dim=0),
-        "k": torch.cat(ks, dim=0),
+        "b_ref": b_ref_all.cpu(),
+        "k": k_all.cpu(),
     }
     if uq:
         result["epistemic_std"] = torch.cat(epi_stds, dim=0)
@@ -324,6 +334,31 @@ def _compute_batch_loss(
 
     if isinstance(model, HeteroscedasticTBNN):
         loss, b_pred, coeffs = model.beta_nll_loss(inv, basis, b_ref, beta=cfg.training.beta_nll)
+        if cfg.training.lambda_realizability > 0.0:
+            loss = loss + cfg.training.lambda_realizability * realizability_penalty_loss(b_pred)
+        if cfg.training.lambda_coeff_l2 > 0.0:
+            loss = loss + cfg.training.lambda_coeff_l2 * torch.mean(coeffs**2)
+        return loss
+
+    if isinstance(model, Wu2019OptimalNutTBNN):
+        b_lin, b_perp, coeffs = model.predict_decomposed(inv, basis)
+        b_pred = b_lin + b_perp
+        # Exact optimal projection of b_ref onto T^(1) (mathematically identical to S projection)
+        t1 = basis[..., 0, :, :]
+        t1_norm_sq = torch.sum(t1 * t1, dim=(-2, -1), keepdim=True)
+        proj_coeff = torch.clamp(
+            torch.sum(b_ref * t1, dim=(-2, -1), keepdim=True) / (t1_norm_sq + 1e-12),
+            max=0.0,
+        )
+        proj_coeff = torch.where(t1_norm_sq > 1e-12, proj_coeff, torch.zeros_like(proj_coeff))
+        b_opt_lin_ref = proj_coeff * t1
+        b_perp_ref = b_ref - b_opt_lin_ref
+
+        loss = (
+            torch.mean((b_pred - b_ref) ** 2)
+            + cfg.training.lambda_nut_star * torch.mean((b_lin - b_opt_lin_ref) ** 2)
+            + cfg.training.lambda_b_perp * torch.mean((b_perp - b_perp_ref) ** 2)
+        )
         if cfg.training.lambda_realizability > 0.0:
             loss = loss + cfg.training.lambda_realizability * realizability_penalty_loss(b_pred)
         if cfg.training.lambda_coeff_l2 > 0.0:
@@ -376,6 +411,8 @@ def evaluate_tbnn_cases(
     uq_enabled = _is_uq_model(model)
     case_reports: dict[str, Any] = {}
     all_pred_raw, all_pred_eval, all_ref, all_bous = [], [], [], []
+    all_b_imp, all_b_exp, all_nu_t, all_grad_u, all_k_f64 = [], [], [], [], []
+    geom_buckets: dict[str, list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]] = {}
     all_tot_std, all_epi_std, all_alea_std = [], [], []
 
     for case in test_cases:
@@ -423,8 +460,43 @@ def evaluate_tbnn_cases(
             grid_shape=case.grid_shape,
         )
         report["reynolds"] = case.reynolds
+        report["geometry"] = case.geometry
         report["n_points"] = case.n_points
         report["raw_realizability_violation_rate"] = realizability_violation_rate(b_pred_raw)
+
+        # Batched g^(1) extraction & conservative Wu (2018/2019) conditioning diagnostics
+        inv_case_all = ds.tensors[0]
+        g1_chunks: list[torch.Tensor] = []
+        with torch.no_grad():
+            for start in range(0, inv_case_all.shape[0], 8192):
+                inv_b = inv_case_all[start : start + 8192].to(device=device, dtype=dtype)
+                c_b = model.predict_coefficients(inv_b)
+                g1_chunks.append(c_b[:, 0].cpu().double())
+        g1_case = torch.cat(g1_chunks, dim=0)
+        b_imp_case, b_exp_case, nu_t_case = split_implicit_explicit_anisotropy(
+            b_total=b_pred_eval.double(),
+            g1=g1_case,
+            grad_u=grad_u_f64,
+            k=k_f64,
+            epsilon=eps_f64,
+            scaling=cfg.features.scaling,
+            max_norm=cfg.features.max_norm,
+        )
+        report["wu2019_conditioning"] = evaluate_wu2019_conditioning(
+            b_pred=b_pred_eval,
+            b_imp_pred=b_imp_case,
+            b_exp_pred=b_exp_case,
+            nu_t_pred=nu_t_case,
+            b_ref=b_ref,
+            grad_u=grad_u_f64,
+            k=k_f64,
+        )
+        all_b_imp.append(b_imp_case)
+        all_b_exp.append(b_exp_case)
+        all_nu_t.append(nu_t_case)
+        all_grad_u.append(grad_u_f64)
+        all_k_f64.append(k_f64)
+        geom_buckets.setdefault(case.geometry, []).append((b_pred_eval, b_ref, b_bous))
 
         if uq_enabled:
             uq_metrics = evaluate_uq_calibration(
@@ -589,6 +661,24 @@ def evaluate_tbnn_cases(
         b_boussinesq=cat_bous,
     )
     overall["raw_realizability_violation_rate"] = realizability_violation_rate(cat_pred_raw)
+    overall["wu2019_conditioning"] = evaluate_wu2019_conditioning(
+        b_pred=cat_pred,
+        b_imp_pred=torch.cat(all_b_imp, dim=0),
+        b_exp_pred=torch.cat(all_b_exp, dim=0),
+        nu_t_pred=torch.cat(all_nu_t, dim=0),
+        b_ref=cat_ref,
+        grad_u=torch.cat(all_grad_u, dim=0),
+        k=torch.cat(all_k_f64, dim=0),
+    )
+
+    per_geometry: dict[str, dict[str, Any]] = {}
+    for geom_name, items in sorted(geom_buckets.items()):
+        g_pred = torch.cat([x[0] for x in items], dim=0)
+        g_ref = torch.cat([x[1] for x in items], dim=0)
+        g_bous = torch.cat([x[2] for x in items], dim=0)
+        per_geometry[geom_name] = evaluate_anisotropy_predictions(
+            b_pred=g_pred, b_ref=g_ref, b_boussinesq=g_bous
+        )
 
     save_arrays: dict[str, np.ndarray] = {
         "b_ref": cat_ref.numpy(),
@@ -642,7 +732,9 @@ def evaluate_tbnn_cases(
         "invariant_set": cfg.features.invariant_set,
         "scaling": cfg.features.scaling,
         "invariant_norm": cfg.features.invariant_norm,
+        "split_protocol": cfg.dataset.split_protocol,
         "overall_test": overall,
+        "per_geometry": per_geometry,
         "cases": case_reports,
     }
     (run_dir / "metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
@@ -712,7 +804,7 @@ def train_tbnn(
         flush=True,
     )
     print(
-        f"[cfd-torch-labs:tbnn] Splits (Leave-Re-Out) — "
+        f"[cfd-torch-labs:tbnn] Splits ({cfg.dataset.split_protocol}) — "
         f"Train: {[c.name for c in train_cases]} ({len(train_ds)} pts) | "
         f"Val: {[c.name for c in val_cases]} ({len(val_ds)} pts) | "
         f"Test: {[c.name for c in test_cases]}",
@@ -725,11 +817,12 @@ def train_tbnn(
     t_start = time.perf_counter()
 
     if trainable_params and cfg.training.epochs > 0:
-        train_loader = DataLoader(
-            train_ds,
-            batch_size=cfg.training.batch_size,
-            shuffle=True,
-            drop_last=False,
+        train_inv, train_basis, train_b_ref, _ = train_ds.tensors
+        n_train = train_inv.shape[0]
+        batch_size = int(cfg.training.batch_size)
+        use_geom_weights = cfg.training.balance_geometries and len({c.geometry for c in train_cases}) > 1
+        sample_weights: torch.Tensor | None = (
+            compute_geometry_sample_weights(train_cases) if use_geom_weights else None
         )
         optimizer = torch.optim.AdamW(
             trainable_params,
@@ -746,10 +839,16 @@ def train_tbnn(
             model.train()
             running_loss = 0.0
             n_batches = 0
-            for inv, basis, b_ref, _ in train_loader:
-                inv_d = inv.to(device)
-                basis_d = basis.to(device)
-                b_ref_d = b_ref.to(device)
+            if sample_weights is not None:
+                perm = torch.multinomial(sample_weights, num_samples=n_train, replacement=True)
+            else:
+                perm = torch.randperm(n_train)
+
+            for start in range(0, n_train, batch_size):
+                idx = perm[start : start + batch_size]
+                inv_d = train_inv[idx].to(device)
+                basis_d = train_basis[idx].to(device)
+                b_ref_d = train_b_ref[idx].to(device)
 
                 optimizer.zero_grad(set_to_none=True)
                 loss = _compute_batch_loss(model, inv_d, basis_d, b_ref_d, cfg)
