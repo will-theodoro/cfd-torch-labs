@@ -1,0 +1,14 @@
+# Root Hydra configuration for Track 2 (TBNN Turbulence Closures)
+# Compose any combination via CLI:
+#   uv run python run.py --method tbnn dataset=mcconkey_duct features=wu2018_wu47 model=ensemble_tbnn training=tbnn_mcconkey_dns
+defaults:
+  - dataset: duct_synthetic
+  - features: pope5_ling2016
+  - model: ling_tbnn
+  - training: tbnn_synthetic
+  - _self_
+
+experiment_name: "tbnn_${model.name}_${dataset.source}"
+seed: 42
+deterministic: false
+output_root: "outputs/runs"

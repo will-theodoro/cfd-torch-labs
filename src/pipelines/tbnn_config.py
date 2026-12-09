@@ -8,6 +8,8 @@ from typing import Any, Literal
 
 import yaml
 
+from src.pipelines.hydra_utils import load_hydra_yaml
+
 DatasetSource = Literal["synthetic_duct", "npz"]
 ScalingMode = Literal["ling2016", "wu2018"]
 InvariantSet = Literal["pope5", "wu47"]
@@ -173,7 +175,7 @@ def tbnn_config_from_dict(raw: dict[str, Any]) -> TBNNExperimentConfig:
     dataset = _merge(TBNNDatasetConfig, data.pop("dataset", None))
     features = _merge(TBNNFeatureConfig, data.pop("features", None))
     model_raw = dict(data.pop("model", {}) or {})
-    if "n_invariants" not in model_raw:
+    if model_raw.get("n_invariants") is None:
         model_raw["n_invariants"] = 5 if features.invariant_set == "pope5" else 47
     model = _merge(TBNNModelConfig, model_raw)
     training = _merge(TBNNTrainingConfig, data.pop("training", None))
@@ -190,12 +192,12 @@ def tbnn_config_to_dict(cfg: TBNNExperimentConfig) -> dict[str, Any]:
     return asdict(cfg)
 
 
-def load_tbnn_config(path: str | Path) -> TBNNExperimentConfig:
-    cfg_path = Path(path)
-    if not cfg_path.exists():
-        raise FileNotFoundError(f"TBNN config file not found: {cfg_path}")
-    with cfg_path.open("r", encoding="utf-8") as fh:
-        raw = yaml.safe_load(fh) or {}
+def load_tbnn_config(
+    path: str | Path,
+    overrides: list[str] | None = None,
+) -> TBNNExperimentConfig:
+    """Load and validate a TBNNExperimentConfig via Hydra Compose / OmegaConf."""
+    raw = load_hydra_yaml(path, overrides=overrides)
     return tbnn_config_from_dict(raw)
 
 

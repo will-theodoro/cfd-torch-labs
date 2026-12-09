@@ -44,12 +44,12 @@ uv run python scripts/benchmark_gpu.py
 
 Use this scenario to verify all physics operators, $SO(3)$ equivariance, Lumley realizability, conservative $g^{(1)} > 0$ implicit/explicit splitting, and the full TBNN training pipeline **without downloading external datasets**.
 
-### Step 1: Run the `float64` Verification & Unit Test Suite (70 Tests)
+### Step 1: Run the `float64` Verification & Unit Test Suite (75 Tests)
 ```bash
 uv run ruff check .
 uv run pytest -v
 ```
-Expected result: `All checks passed!` and `70 passed` across `tests/physics/`, `tests/models/`, `tests/solvers/`, and `tests/integration/`.
+Expected result: `All checks passed!` and `75 passed` across `tests/physics/`, `tests/models/`, `tests/solvers/`, and `tests/integration/`.
 
 ### Step 2: Run a Single Synthetic TBNN Generation
 ```bash
@@ -63,10 +63,16 @@ uv run python run.py --method tbnn --config configs/turbulence/gen1_ling2016/lin
 uv run python run.py --method tbnn --config configs/turbulence/gen2_wu2018_2019_uq/wu2018_47inv_ensemble_uq_synthetic.yaml
 ```
 
-### Step 3: Run the Full Synthetic Cross-Generation Suite (One Command)
+### Step 3: Run the Full Synthetic Cross-Generation Suite (or Compose via Hydra CLI)
 ```bash
+# Multi-generation suite (unified JSON/CSV/Markdown table)
 uv run python scripts/run_benchmark_suite.py \
   --suite configs/turbulence/suites/leave_re_out_duct_synthetic.yaml
+
+# Or compose any Hydra groups + CLI overrides / multirun sweeps on the fly:
+uv run python run.py --method tbnn dataset=duct_synthetic features=wu2018_wu47 model=residual_tbnn training.epochs=60
+uv run python run.py --method tbnn --print-config dataset=mcconkey_duct features=wu2018_wu47 model=ensemble_tbnn
+uv run python run.py --method tbnn --multirun seed=42,123 training.lr=1e-3,2e-3
 ```
 *(Add `--epochs 5 --disable-aposteriori` for a 10-second smoke test on CPU.)*
 

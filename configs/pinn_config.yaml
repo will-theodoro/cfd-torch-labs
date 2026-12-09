@@ -1,0 +1,6 @@
+# Root Hydra configuration for Track 1 (2D Navier-Stokes PINNs)
+# Example:
+#   uv run python run.py --method pinn --config configs/pinn/cavity_re100_primitive.yaml training.adam.epochs=2000
+defaults:
+  - pinn: cavity_re100_primitive
+  - _self_

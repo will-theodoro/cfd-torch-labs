@@ -27,11 +27,12 @@ uv sync --group dev
 uv run python run.py --method tbnn --config configs/turbulence/gen2_wu2018_2019_uq/wu2018_47inv_ensemble_uq_synthetic.yaml
 ```
 
-> **Want to run a cross-generation benchmark suite, the Lid-Driven Cavity PINN, or the mathematical verification suite?**
+> **Want to run a cross-generation benchmark suite, compose Hydra overrides, run the Cavity PINN, or execute tests?**
 > ```bash
+> uv run python run.py --method tbnn dataset=duct_synthetic features=wu2018_wu47 model=residual_tbnn training.epochs=60
 > uv run python scripts/run_benchmark_suite.py --suite configs/turbulence/suites/leave_re_out_duct_synthetic.yaml
 > uv run python run.py --method pinn --config configs/pinn/cavity_re100_primitive.yaml  # Adam + L-BFGS + Ghia (1982) V&V
-> uv run pytest -v                                                                     # 70 float64 MMS, SO(3) & solver tests
+> uv run pytest -v                                                                     # 75 float64 MMS, SO(3), Hydra & solver tests
 > ```
 >
 > 📖 **Full step-by-step guide by scenario** (environment setup from scratch, Kaggle McConkey DNS download & prep, PINN Ghia 1982, OpenFOAM/Rust ABI v1.1 export, and extending with new closures): **[`docs/REPRODUCIBILITY.md`](docs/REPRODUCIBILITY.md)**.
@@ -54,7 +55,7 @@ Explore the offline KaTeX-rendered **interactive mindmaps** and **step-by-step d
 
 ## Verified Benchmark Results
 
-All results below were measured on an **NVIDIA RTX 3050 Laptop GPU** and are backed by **70 automated `float64` verification & unit tests** (exact Kovasznay MMS $< 10^{-11}$, exact $SO(3)$ invariance across all 47 Wu invariants $< 10^{-11}$ with verified functional Jacobian rank 11 and 27/20 $O(3)$ reflection parity, Pope-10 pointwise rank 5, exact Boussinesq / Wu-2018 $\nu_t^{\text{eff}}$ scaling, conservative $g^{(1)} > 0$ implicit/explicit splitting, and exact spectral DST-I Poisson solver $< 10^{-13}$).
+All results below were measured on an **NVIDIA RTX 3050 Laptop GPU** and are backed by **75 automated `float64` verification & unit tests** (exact Kovasznay MMS $< 10^{-11}$, exact $SO(3)$ invariance across all 47 Wu invariants $< 10^{-11}$ with verified functional Jacobian rank 11 and 27/20 $O(3)$ reflection parity, Pope-10 pointwise rank 5, exact Boussinesq / Wu-2018 $\nu_t^{\text{eff}}$ scaling, conservative $g^{(1)} > 0$ implicit/explicit splitting, Hydra composition/sweeps, and exact spectral DST-I Poisson solver $< 10^{-13}$).
 
 ### Track 1 — 2D Laminar Lid-Driven Cavity PINN ($Re = 100$)
 
@@ -163,16 +164,11 @@ New closures and CFD solvers plug cleanly into [`src/core/registry.py`](src/core
 
 ```text
 cfd-torch-labs/
-├── configs/                                  # See configs/README.md & configs/turbulence/README.md
+├── configs/                                  # Hydra + OmegaConf config tree (see configs/README.md & configs/turbulence/README.md)
+│   ├── config.yaml / pinn_config.yaml        # Hydra root entry configs for Track 2 (TBNN) and Track 1 (PINN)
+│   ├── dataset/ features/ model/ training/   # Reusable Hydra groups (zero split duplication across generations)
 │   ├── pinn/                                 # Track 1: Re=100 (primitive & streamfunction) and Re=400 cavity PINNs
-│   └── turbulence/                           # Track 2: Chronological TBNN Evolution (Ling 2016 -> 2026)
-│       ├── gen0_baselines/                   # Linear Boussinesq reference configs
-│       ├── gen1_ling2016/                    # Ling, Kurzawski & Templeton (2016) — Pope-5 + MLP
-│       ├── gen2_wu2018_2019_uq/              # Wu (2018) 47-inv + ResidualTBNN + DeepEnsemble UQ (+ Wu 2019 nu_t* next)
-│       ├── gen3_sparta2020/                  # Planned Phase 2: SpaRTA sparse symbolic EARSM + R_k
-│       ├── gen4_nonlocal_graph/              # Planned Phase 3: Non-local SO(3)-equivariant G-TBNN + Hard Realizability
-│       ├── gen5_differentiable/              # Planned Phase 4: Differentiable RANS Solver-in-the-Loop + FIML
-│       └── suites/                           # Multi-generation manifests (unified JSON/CSV/Markdown tables)
+│   └── turbulence/                           # Track 2: Chronological Hydra presets (gen0 -> gen5) + suites/
 ├── src/                                      # See src/README.md
 │   ├── core/registry.py                      # MODEL_REGISTRY & METHOD_REGISTRY
 │   ├── physics/
@@ -192,7 +188,7 @@ cfd-torch-labs/
 │   ├── openfoam/                             # export_tbnn_openfoam.py, predict_openfoam_case.py
 │   ├── run_benchmark_suite.py                # One-command multi-generation reproduction
 │   └── benchmark_gpu.py                      # CPU/CUDA throughput benchmark
-├── tests/                                    # 70 tests segmented into physics/, models/, solvers/, integration/
+├── tests/                                    # 75 tests segmented into physics/, models/, solvers/, integration/
 ├── docs/                                     # Bilingual EN/PT-BR KaTeX mindmaps, conceptual guides & showcase figures
 └── run.py                                    # Unified CLI (`--list-methods`, `--method pinn|tbnn`)
 ```

@@ -1,0 +1,6 @@
+# Ling, Kurzawski & Templeton (2016) k/eps scaling + 5 Pope invariants
+scaling: "ling2016"
+invariant_set: "pope5"
+invariant_norm: "rational"
+max_norm: 10.0
+standardize: true

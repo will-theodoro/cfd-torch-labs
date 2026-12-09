@@ -1,40 +1,18 @@
+# @package _global_
+# Gen 1 — Classic Ling, Kurzawski & Templeton (2016) on Synthetic Square Duct
+defaults:
+  - /dataset: duct_synthetic
+  - /features: pope5_ling2016
+  - /model: ling_tbnn
+  - /training: tbnn_synthetic
+  - _self_
+
 experiment_name: "tbnn_ling2016_duct_synthetic"
 seed: 42
 deterministic: false
 output_root: "outputs/runs"
 
-dataset:
-  source: "synthetic_duct"
-  train_reynolds: [1800.0, 2500.0, 3500.0]
-  val_reynolds: [2900.0]
-  test_reynolds: [2000.0]
-  synthetic_grid_size: 48
-
-features:
-  scaling: "ling2016"         # S_hat = (k / eps) * S, R_hat = (k / eps) * R
-  invariant_norm: "rational"  # x_i = lambda_i / (1 + |lambda_i|)
-  max_norm: 10.0
-  standardize: true
-
-model:
-  name: "ling_tbnn"           # Classic Ling, Kurzawski & Templeton (2016)
-  n_invariants: 5
-  n_basis: 10
-  hidden_dim: 30              # Ling et al. (2016) canonical 8 x 30 topology
-  num_layers: 8
-  activation: "tanh"
-  dropout: 0.0
-  c_mu: 0.09
-
 training:
-  dtype: "float32"
-  epochs: 120
-  batch_size: 256
-  lr: 2.0e-3
-  min_lr: 1.0e-5
-  weight_decay: 1.0e-5
   lambda_realizability: 0.0
   lambda_coeff_l2: 0.0
-  grad_clip: 5.0
-  enforce_realizability_eval: true
-  log_every: 20
+  run_aposteriori_solver: false

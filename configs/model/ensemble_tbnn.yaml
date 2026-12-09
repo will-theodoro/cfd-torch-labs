@@ -1,0 +1,10 @@
+# Gen 2b — Deep Ensemble of M=5 HeteroscedasticTBNN members (epistemic + aleatoric UQ)
+name: "ensemble_tbnn"
+n_invariants: null  # Auto-inferred from features.invariant_set
+n_basis: 10
+hidden_dim: 64
+num_blocks: 4
+ensemble_size: 5
+activation: "silu"
+dropout: 0.0
+c_mu: 0.09

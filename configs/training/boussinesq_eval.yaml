@@ -1,0 +1,9 @@
+# Gen 0 evaluation-only schedule (1 epoch)
+dtype: "float32"
+epochs: 1
+batch_size: 256
+lr: 1.0e-3
+enforce_realizability_eval: true
+run_aposteriori_solver: true
+aposteriori_max_iter: 1500
+log_every: 1
