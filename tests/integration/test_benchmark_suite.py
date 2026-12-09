@@ -1,0 +1,129 @@
+"""Verification tests for generational configs layout and multi-generation benchmark suite."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import yaml
+
+from src.pipelines.benchmark_suite import load_suite_config, run_benchmark_suite
+from src.pipelines.pinn_config import load_config
+from src.pipelines.tbnn_config import load_tbnn_config
+
+
+def test_all_committed_configs_parse_cleanly() -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    pinn_configs = sorted((repo_root / "configs" / "pinn").glob("*.yaml"))
+    assert len(pinn_configs) >= 3
+    for path in pinn_configs:
+        cfg = load_config(path)
+        assert cfg.physics.reynolds > 0
+
+    tbnn_configs = sorted(
+        p
+        for p in (repo_root / "configs" / "turbulence").rglob("*.yaml")
+        if "suites" not in p.parts
+    )
+    assert len(tbnn_configs) >= 6
+    for path in tbnn_configs:
+        cfg = load_tbnn_config(path)
+        assert cfg.model.name
+
+    suite_configs = sorted((repo_root / "configs" / "turbulence" / "suites").glob("*.yaml"))
+    assert len(suite_configs) >= 2
+    for path in suite_configs:
+        suite = load_suite_config(path)
+        assert len(suite.entries) >= 2
+        for entry in suite.entries:
+            assert (repo_root / entry.config).is_file()
+
+
+def test_benchmark_suite_runs_end_to_end_and_writes_provenance(tmp_path: Path) -> None:
+    cfg_gen1 = tmp_path / "gen1.yaml"
+    cfg_gen2 = tmp_path / "gen2.yaml"
+    base_ds = {
+        "source": "synthetic_duct",
+        "train_reynolds": [1800.0, 2400.0],
+        "val_reynolds": [2200.0],
+        "test_reynolds": [2000.0],
+        "synthetic_grid_size": 12,
+    }
+    cfg_gen1.write_text(
+        yaml.safe_dump(
+            {
+                "experiment_name": "suite_smoke_gen1",
+                "seed": 7,
+                "dataset": base_ds,
+                "features": {"scaling": "ling2016", "invariant_set": "pope5"},
+                "model": {"name": "ling_tbnn", "hidden_dim": 8, "num_layers": 2},
+                "training": {"epochs": 1, "batch_size": 32, "run_aposteriori_solver": False},
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg_gen2.write_text(
+        yaml.safe_dump(
+            {
+                "experiment_name": "suite_smoke_gen2",
+                "seed": 7,
+                "dataset": base_ds,
+                "features": {
+                    "scaling": "wu2018",
+                    "invariant_set": "wu47",
+                    "invariant_norm": "signed_log",
+                    "max_norm": None,
+                },
+                "model": {
+                    "name": "ensemble_tbnn",
+                    "hidden_dim": 8,
+                    "num_blocks": 1,
+                    "ensemble_size": 2,
+                },
+                "training": {"epochs": 1, "batch_size": 32, "run_aposteriori_solver": False},
+            }
+        ),
+        encoding="utf-8",
+    )
+    suite_yaml = tmp_path / "smoke_suite.yaml"
+    suite_yaml.write_text(
+        yaml.safe_dump(
+            {
+                "suite_name": "smoke_gen1_vs_gen2",
+                "description": "Fast smoke suite across Gen 1 and Gen 2.",
+                "seed_override": 11,
+                "entries": [
+                    {"label": "Gen 1 Ling", "generation": "gen1_ling2016", "config": str(cfg_gen1)},
+                    {
+                        "label": "Gen 2 Wu UQ",
+                        "generation": "gen2_wu2018_2019_uq",
+                        "config": str(cfg_gen2),
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    out_dir = tmp_path / "suite_out"
+    summary = run_benchmark_suite(
+        suite_path=suite_yaml,
+        device_str="cpu",
+        output_dir=out_dir,
+        epochs_override=1,
+        disable_aposteriori=True,
+    )
+
+    assert len(summary["results"]) == 2
+    assert summary["suite_config_sha256"]
+    assert (out_dir / "suite_summary.json").is_file()
+    assert (out_dir / "suite_summary.csv").is_file()
+    assert (out_dir / "suite_summary.md").is_file()
+
+    saved = json.loads((out_dir / "suite_summary.json").read_text(encoding="utf-8"))
+    assert saved["results"][0]["generation"] == "gen1_ling2016"
+    assert saved["results"][0]["uq_coverage_95"] is None
+    assert saved["results"][1]["generation"] == "gen2_wu2018_2019_uq"
+    assert saved["results"][1]["uq_coverage_95"] is not None
+    md_text = (out_dir / "suite_summary.md").read_text(encoding="utf-8")
+    assert "Gen 1 Ling" in md_text and "Gen 2 Wu UQ" in md_text

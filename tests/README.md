@@ -1,0 +1,13 @@
+# Scientific Verification & Integration Tests (`tests/`)
+
+Tests are grouped by verification layer so mathematical invariants (`float64`) remain clearly separated from architecture checks, PDE solvers, and end-to-end pipelines:
+
+- **`tests/physics/`** — `float64` analytical & symmetry verification (Kovasznay 1948 MMS, Pope 5/10 $SO(3)$ equivariance `< 1e-11`, Wu-47 invariants, Lumley/Banerjee realizability).
+- **`tests/models/`** — PINN & TBNN model forward/shape/activation checks, samplers, and benchmark metrics.
+- **`tests/solvers/`** — 2D spectral DST-I Poisson & secondary-flow RANS solver verification.
+- **`tests/integration/`** — End-to-end training smoke tests, Kaggle/McConkey ingestion, OpenFOAM ABI v1.1 export parity, audit regression tests, and multi-generation `benchmark_suite` tests.
+
+Run the entire suite via:
+```bash
+uv run pytest -v
+```

@@ -1,0 +1,41 @@
+# Gen 0 — Linear Boussinesq Baseline on Real McConkey et al. (2021) Square-Duct DNS
+experiment_name: "gen0_boussinesq_mcconkey_duct"
+seed: 42
+deterministic: false
+output_root: "outputs/runs"
+
+dataset:
+  source: "npz"
+  train_files:
+    - "data/processed/square_duct/duct_Re1100.npz"
+    - "data/processed/square_duct/duct_Re1500.npz"
+    - "data/processed/square_duct/duct_Re1800.npz"
+    - "data/processed/square_duct/duct_Re2600.npz"
+    - "data/processed/square_duct/duct_Re3500.npz"
+  val_files:
+    - "data/processed/square_duct/duct_Re2900.npz"
+  test_files:
+    - "data/processed/square_duct/duct_Re2000.npz"
+  openfoam_grad: false
+
+features:
+  scaling: "ling2016"
+  invariant_set: "pope5"
+  invariant_norm: "rational"
+  max_norm: null
+  standardize: true
+
+model:
+  name: "boussinesq"
+  n_invariants: 5
+  n_basis: 10
+  c_mu: 0.09
+
+training:
+  dtype: "float32"
+  epochs: 1
+  batch_size: 2048
+  lr: 1.0e-3
+  enforce_realizability_eval: true
+  run_aposteriori_solver: false
+  log_every: 1
