@@ -6,6 +6,7 @@ from src.physics.turbulence.kinematics import (
     effective_eddy_viscosity_from_g1,
     from_openfoam_grad,
     nondimensionalize_strain_rotation,
+    split_implicit_explicit_anisotropy,
 )
 from src.physics.turbulence.pope_basis import (
     compute_pope_invariants,
@@ -51,5 +52,6 @@ __all__ = [
     "realizability_penalty_loss",
     "realizability_violation_rate",
     "reynolds_stress_from_anisotropy",
+    "split_implicit_explicit_anisotropy",
     "vector_to_antisymmetric",
 ]

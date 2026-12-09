@@ -57,13 +57,13 @@ Os gradientes de pressão $\nabla p$ e de energia cinética turbulenta $\nabla k
 
 $$\widehat{\nabla k} = \frac{\nabla k}{\|\nabla k\|_2 + \varepsilon/\sqrt{k}}, \qquad \widehat{\nabla p} = \frac{\nabla p}{\|\nabla p\|_2 + \rho \|(\bar{\mathbf{U}}\cdot\nabla)\bar{\mathbf{U}}\|_2}.$$
 
-### 3.2 Tensores antissimétricos $(A_p, A_k)$ e a base mínima de 47 invariantes
+### 3.2 Tensores antissimétricos $(A_p, A_k)$ e a base de integridade de 47 invariantes
 
 Para preservar a equivariância sob $SO(3)$, cada vetor adimensional $\mathbf{v} \in \{\widehat{\nabla p}, \widehat{\nabla k}\}$ é mapeado em um tensor antissimétrico dual via símbolo de Levi-Civita:
 
 $$(A_v)_{ij} = -\epsilon_{ijk} v_k \implies A_{Qv} = Q A_v Q^T \quad \forall Q \in SO(3).$$
 
-Aplicando a teoria de invariantes de Spencer (1971) ao conjunto de um tensor simétrico de traço nulo e três antissimétricos $\{\hat{S}, \hat{R}, A_p, A_k\}$, obtém-se uma **base mínima de integridade com exatamente 47 invariantes escalares**:
+Aplicando a teoria de invariantes polinomiais de Spencer (1971) ao conjunto de um tensor simétrico de traço nulo e três antissimétricos $\{\hat{S}, \hat{R}, A_p, A_k\}$, obtém-se uma **base de integridade polinomial de 47 invariantes escalares** (com **posto funcional 11**, compatível com os 14 graus de liberdade independentes de $\{\hat{S}, \hat{R}, \nabla p, \nabla k\}$ menos 3 rotações $SO(3)$, e paridade $O(3)$ de 27 invariantes pares e 20 ímpares sob reflexão):
 
 * **2** invariantes puros de $\hat{S}$: $\operatorname{tr}(S^2), \operatorname{tr}(S^3)$;
 * **7** invariantes puros de $\{\hat{R}, A_p, A_k\}$;
@@ -71,13 +71,13 @@ Aplicando a teoria de invariantes de Spencer (1971) ao conjunto de um tensor sim
 * **24** invariantes envolvendo $\hat{S}$ e pares de tensores antissimétricos;
 * **5** invariantes envolvendo $\hat{S}$ e os 3 tensores antissimétricos simultaneamente.
 
-No projeto (`src/physics/turbulence/wu2018_invariants.py`), os 47 traços foram verificados em `float64` com posto matricial completo 47/47 e invariância $SO(3)$ $< 10^{-11}$ (`tests/test_wu2018_and_uq.py`).
+No projeto (`src/physics/turbulence/wu2018_invariants.py`), os 47 traços foram verificados em `float64` quanto ao posto funcional 11, paridade sob reflexão $O(3)$ (27 pares / 20 ímpares), independência linear de amostras e invariância $SO(3)$ $< 10^{-11}$ (`tests/test_wu2018_and_uq.py`, `tests/test_audit_fixes.py`).
 
 ### 3.3 Estabilização por decomposição implícito/explícito e âncora de Boussinesq
 
-Separar o termo linear ($T^{(1)} = \hat{S}$) dos termos não lineares permite tratar $b^{\text{lin}}$ **implicitamente** como viscosidade turbulenta efetiva $\nu_t^{\text{eff}} = \max(-g^{(1)}, 0) k^2/\varepsilon$ no operador difusivo, deixando apenas a parcela estritamente anisotrópica $b^{\perp}$ no termo-fonte explícito:
+Separar o termo linear ($T^{(1)} = \hat{S}$) dos termos não lineares permite tratar a parcela difusiva **implicitamente** via viscosidade turbulenta efetiva não negativa ($\nu_t^{\text{eff}} = \max(-g^{(1)}, 0) k^2/\varepsilon$ em `ling2016` ou $\nu_t^{\text{eff}} = \max(-g^{(1)}, 0) k / (\|\bar{S}\|_F + \varepsilon/k)$ em `wu2018`) e deixar o restante $b^{\text{exp}} = \hat{b} - b^{\text{imp}}$ no termo-fonte explícito (preservando conservação exata $b^{\text{imp}} + b^{\text{exp}} = \hat{b}$ mesmo em células antidifusivas com $g^{(1)} > 0$):
 
-$$\hat{b}_{ij} = \underbrace{g^{(1)} T^{(1)}_{ij}}_{b^{\text{lin}} \text{ (implícito)}} + \underbrace{\sum_{n=2}^{10} g^{(n)} T^{(n)}_{ij}}_{b^{\perp} \text{ (explícito)}}.$$
+$$\hat{b}_{ij} = \underbrace{-\frac{\nu_t^{\text{eff}}}{k}\bar{S}_{ij}}_{b^{\text{imp}} \text{ (implícito, } \nu_t^{\text{eff}} \ge 0\text{)}} + \underbrace{\left(\hat{b}_{ij} - b^{\text{imp}}_{ij}\right)}_{b^{\text{exp}} \text{ (explícito)}}.$$
 
 Na arquitetura `ResidualTBNN` (`src/models/tbnn.py`), a cabeça de saída é inicializada em zero e somada à âncora física $g^{\text{Bous}} = (-C_\mu, 0, \dots, 0)$, de modo que o treino inicia exatamente no equilíbrio estável de Boussinesq.
 
@@ -97,7 +97,7 @@ $$\mathcal{L}_{\beta\text{-NLL}} = \frac{1}{2}\, \operatorname{sg}(\sigma^2)^\be
 
 Pela lei da variância total, a incerteza preditiva decompõe-se em parcelas **epistêmica** (desacordo entre membros) e **aleatória** (ruído dos dados):
 
-$$\bar{b} = \frac{1}{M}\sum_{m=1}^{M} \mu^{(m)}_b, \qquad \sigma_{\text{tot}}^2 = \underbrace{\frac{1}{M}\sum_{m=1}^{M} (\mu^{(m)}_b - \bar{b})^2}_{\sigma_{\text{epi}}^2} + \underbrace{\frac{1}{M}\sum_{m=1}^{M} \sigma_m^2}_{\sigma_{\text{alea}}^2}.$$
+$$\bar{b} = \frac{1}{M}\sum_{m=1}^{M} \mu^{(m)}_b, \qquad \sigma_{\text{tot}}^2 = \underbrace{\frac{1}{M-1}\sum_{m=1}^{M} (\mu^{(m)}_b - \bar{b})^2}_{\sigma_{\text{epi}}^2 \text{ (Bessel)}} + \underbrace{\frac{1}{M}\sum_{m=1}^{M} \sigma_m^2}_{\sigma_{\text{alea}}^2}.$$
 
 ## Evolução 3: Validação a posteriori em PyTorch e ponte para OpenFOAM
 
@@ -109,14 +109,14 @@ $$\bar{V}\partial_y \Omega_x + \bar{W}\partial_z \Omega_x = \nabla_\perp \cdot (
 
 $$\nabla_\perp^2 \Psi = -\Omega_x \quad (\Psi|_{\partial\Omega} = 0), \qquad \bar{V} = \partial_z \Psi, \qquad \bar{W} = -\partial_y \Psi.$$
 
-A equação de Poisson é diagonalizada exatamente em $O(N^2 \log N)$ via Transformada Seno Discreta 2D (DST-I, resíduo $< 10^{-13}$ em `float64`) com condição de contorno de Thom nas paredes. No benchmark *leave-$Re$-out* ($Re = 2000$ inédito), Boussinesq falha em gerar os 8 vórtices de canto (**96,11%** de erro $L_2$ relativo em $\sqrt{\bar{V}^2 + \bar{W}^2}$), enquanto o `DeepEnsembleTBNN` com 47 invariantes de Wu recupera toda a circulação secundária com **2,01%** de erro $L_2$ relativo [M].
+A equação de Poisson é diagonalizada exatamente em $O(N^2 \log N)$ via Transformada Seno Discreta 2D (DST-I, resíduo $< 10^{-13}$ em `float64`) com condição de contorno de Thom nas paredes e opção de acoplamento iterativo em duas vias (`closure_fn`) em malhas uniformes (verificação sintética de recuperação da lei constitutiva, na qual Boussinesq linear produz exatamente $\bar{V} = \bar{W} = 0$, ou seja, 100% de erro secundário). Em dados reais de DNS do duto quadrado de McConkey et al. (2021) (malha $96\times 96$ esticada, $Re = 2000$ inédito *leave-$Re$-out*), o `DeepEnsembleTBNN` (Wu-47 + UQ) reduz o RMSE de Frobenius em **66,8%** frente ao Boussinesq exato (`0,6320` $\to$ `0,2097`), atinge $R^2(b_{22}-b_{33}) = 0{,}6663$ e cobertura UQ 95% (5-DoF) de **93,5%** ($r = 0{,}978$) [M]; para validação *a posteriori* 3D em malhas esticadas, utiliza-se o repositório complementar `cfd-openfoam-tbnn`.
 
 ### 5.2 Exportação para OpenFOAM, C++ e Rust
 
 Os modelos treinados são exportados via `scripts/export_tbnn_openfoam.py` em dois contratos sem dependência de Python em tempo de execução:
 
 * **TorchScript (`tbnn_openfoam.pt`):** módulo autossuficiente (com transposição `fvc::grad(U)`, invariantes e projeção de realizabilidade embutidos) para `LibTorch` / `tbnnFoam`;
-* **JSON ABI v1.0 (`tbnn_weights.json`):** pesos, estatísticas e metadados portáveis para motores nativos em **C/C++** ou **Rust** (`PyO3`/`ndarray`).
+* **JSON ABI v1.1 (`tbnn_weights.json`):** pesos, estatísticas de normalização, metadados de ensemble/UQ e contrato para motores nativos em **C++17** (`cfd-openfoam-tbnn`) e **Rust** (`cfd-kernels-rs`).
 
 ## Referências bibliográficas
 

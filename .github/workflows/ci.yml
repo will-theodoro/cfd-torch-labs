@@ -35,6 +35,8 @@ jobs:
         run: uv python install 3.11
 
       - name: Install lightweight CPU dependencies
+        # Deliberately installs CPU-only PyTorch wheels rather than `uv sync --frozen`
+        # because the local uv.lock resolves CUDA wheels (~2.5 GB) for RTX workstation training.
         run: |
           uv venv --python 3.11
           uv pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.4.0"

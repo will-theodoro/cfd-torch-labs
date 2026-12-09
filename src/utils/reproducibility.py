@@ -38,7 +38,13 @@ def set_seed(seed: int, deterministic: bool = False) -> None:
 
 
 def resolve_device(device: str = "auto") -> torch.device:
-    """Resolve 'auto', 'cuda', 'mps', or 'cpu' into a torch.device (Windows/Linux/macOS)."""
+    """Resolve 'auto', 'cuda', 'mps', or 'cpu' into a torch.device (Windows/Linux/macOS).
+
+    Note:
+        Apple Metal Performance Shaders (``mps``) only supports ``float32`` (no ``float64``).
+        All ``float64`` mathematical verification tests and high-precision spectral solves
+        should run on ``cpu`` or ``cuda``.
+    """
     if device == "auto":
         if torch.cuda.is_available():
             return torch.device("cuda")
