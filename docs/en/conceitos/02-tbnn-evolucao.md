@@ -57,13 +57,13 @@ Pressure and turbulent kinetic energy gradients are similarly nondimensionalized
 
 $$\widehat{\nabla k} = \frac{\nabla k}{\|\nabla k\|_2 + \varepsilon/\sqrt{k}}, \qquad \widehat{\nabla p} = \frac{\nabla p}{\|\nabla p\|_2 + \rho \|(\bar{\mathbf{U}}\cdot\nabla)\bar{\mathbf{U}}\|_2}.$$
 
-### 3.2 Antisymmetric gradient tensors $(A_p, A_k)$ and the 47 minimal invariants
+### 3.2 Antisymmetric gradient tensors $(A_p, A_k)$ and the 47-invariant integrity basis
 
 To preserve exact $SO(3)$ equivariance, each nondimensional vector $\mathbf{v} \in \{\widehat{\nabla p}, \widehat{\nabla k}\}$ is mapped to its skew-symmetric Levi-Civita dual:
 
 $$(A_v)_{ij} = -\epsilon_{ijk} v_k \implies A_{Qv} = Q A_v Q^T \quad \forall Q \in SO(3).$$
 
-Applying Spencer's (1971) invariant theory to one trace-free symmetric tensor and three skew-symmetric tensors $\{\hat{S}, \hat{R}, A_p, A_k\}$ yields a **minimal integrity basis of exactly 47 scalar invariants**:
+Applying Spencer's (1971) polynomial invariant theory to one trace-free symmetric tensor and three skew-symmetric tensors $\{\hat{S}, \hat{R}, A_p, A_k\}$ yields a **polynomial integrity basis of 47 scalar invariants** (with **functional Jacobian rank 11**, matching the 14 independent input degrees of freedom of $\{\hat{S}, \hat{R}, \nabla p, \nabla k\}$ minus 3 $SO(3)$ rotations, and $O(3)$ reflection parity of 27 even and 20 odd invariants):
 
 * **2** pure $\hat{S}$ invariants: $\operatorname{tr}(S^2), \operatorname{tr}(S^3)$;
 * **7** pure antisymmetric invariants of $\{\hat{R}, A_p, A_k\}$;
@@ -71,13 +71,13 @@ Applying Spencer's (1971) invariant theory to one trace-free symmetric tensor an
 * **24** invariants coupling $\hat{S}$ with pairs of antisymmetric tensors;
 * **5** invariants coupling $\hat{S}$ with all 3 antisymmetric tensors simultaneously.
 
-In `src/physics/turbulence/wu2018_invariants.py`, all 47 traces are verified in `float64` with full matrix rank 47/47 and exact $SO(3)$ invariance $< 10^{-11}$ (`tests/test_wu2018_and_uq.py`).
+In `src/physics/turbulence/wu2018_invariants.py`, all 47 traces are verified in `float64` for functional rank 11, $O(3)$ reflection parity (27 even / 20 odd), sample-wise linear independence, and exact $SO(3)$ invariance $< 10^{-11}$ (`tests/test_wu2018_and_uq.py`, `tests/test_audit_fixes.py`).
 
 ### 3.3 Implicit/explicit stabilization and Boussinesq anchoring
 
-Splitting the linear basis term ($T^{(1)} = \hat{S}$) from the nonlinear terms allows $b^{\text{lin}}$ to be treated **implicitly** via an effective eddy viscosity $\nu_t^{\text{eff}} = \max(-g^{(1)}, 0) k^2/\varepsilon$ inside the diffusive operator, leaving only the strictly anisotropic component $b^{\perp}$ as an explicit source:
+Splitting the linear basis term ($T^{(1)} = \hat{S}$) from the nonlinear terms allows the diffusive part to be treated **implicitly** via a non-negative effective eddy viscosity ($\nu_t^{\text{eff}} = \max(-g^{(1)}, 0) k^2/\varepsilon$ under `ling2016` or $\nu_t^{\text{eff}} = \max(-g^{(1)}, 0) k / (\|\bar{S}\|_F + \varepsilon/k)$ under `wu2018`), leaving the remainder $b^{\text{exp}} = \hat{b} - b^{\text{imp}}$ in the explicit source (preserving exact stress conservation $b^{\text{imp}} + b^{\text{exp}} = \hat{b}$ even in antidiffusive cells where $g^{(1)} > 0$):
 
-$$\hat{b}_{ij} = \underbrace{g^{(1)} T^{(1)}_{ij}}_{b^{\text{lin}} \text{ (implicit)}} + \underbrace{\sum_{n=2}^{10} g^{(n)} T^{(n)}_{ij}}_{b^{\perp} \text{ (explicit)}}.$$
+$$\hat{b}_{ij} = \underbrace{-\frac{\nu_t^{\text{eff}}}{k}\bar{S}_{ij}}_{b^{\text{imp}} \text{ (implicit, } \nu_t^{\text{eff}} \ge 0\text{)}} + \underbrace{\left(\hat{b}_{ij} - b^{\text{imp}}_{ij}\right)}_{b^{\text{exp}} \text{ (explicit)}}.$$
 
 In `ResidualTBNN` (`src/models/tbnn.py`), the output head is zero-initialized and added to the Boussinesq anchor $g^{\text{Bous}} = (-C_\mu, 0, \dots, 0)$, so optimization starts exactly from the physically stable Boussinesq equilibrium.
 
@@ -97,7 +97,7 @@ $$\mathcal{L}_{\beta\text{-NLL}} = \frac{1}{2}\, \operatorname{sg}(\sigma^2)^\be
 
 By the law of total variance, predictive uncertainty decomposes into **epistemic** (ensemble disagreement) and **aleatoric** (data noise) components:
 
-$$\bar{b} = \frac{1}{M}\sum_{m=1}^{M} \mu^{(m)}_b, \qquad \sigma_{\text{tot}}^2 = \underbrace{\frac{1}{M}\sum_{m=1}^{M} (\mu^{(m)}_b - \bar{b})^2}_{\sigma_{\text{epi}}^2} + \underbrace{\frac{1}{M}\sum_{m=1}^{M} \sigma_m^2}_{\sigma_{\text{alea}}^2}.$$
+$$\bar{b} = \frac{1}{M}\sum_{m=1}^{M} \mu^{(m)}_b, \qquad \sigma_{\text{tot}}^2 = \underbrace{\frac{1}{M-1}\sum_{m=1}^{M} (\mu^{(m)}_b - \bar{b})^2}_{\sigma_{\text{epi}}^2 \text{ (Bessel)}} + \underbrace{\frac{1}{M}\sum_{m=1}^{M} \sigma_m^2}_{\sigma_{\text{alea}}^2}.$$
 
 ## Evolution 3: PyTorch a posteriori validation and OpenFOAM bridge
 
@@ -109,14 +109,14 @@ $$\bar{V}\partial_y \Omega_x + \bar{W}\partial_z \Omega_x = \nabla_\perp \cdot (
 
 $$\nabla_\perp^2 \Psi = -\Omega_x \quad (\Psi|_{\partial\Omega} = 0), \qquad \bar{V} = \partial_z \Psi, \qquad \bar{W} = -\partial_y \Psi.$$
 
-The Poisson equation is diagonalized exactly in $O(N^2 \log N)$ via a 2D Type-I Discrete Sine Transform (DST-I, residual $< 10^{-13}$ in `float64`) with Thom's wall vorticity boundary condition. On the unseen $Re = 2000$ square-duct test, Boussinesq fails to generate Prandtl's 8 corner vortices (**96.11%** rel. $L_2$ speed error), whereas the 47-invariant `DeepEnsembleTBNN` recovers all 8 vortices to **2.01%** rel. $L_2$ [M].
+The Poisson equation is diagonalized exactly in $O(N^2 \log N)$ via a 2D Type-I Discrete Sine Transform (DST-I, residual $< 10^{-13}$ in `float64`) with Thom's wall vorticity boundary condition and optional two-way iterative coupling (`closure_fn`) on uniform grids (synthetic constitutive-law recovery verification, where linear Boussinesq yields exact $\bar{V} = \bar{W} = 0$, i.e., 100% secondary-flow error). On real McConkey et al. (2021) square-duct DNS (wall-stretched $96\times 96$ mesh, unseen leave-$Re$-out $Re = 2000$), the 47-invariant `DeepEnsembleTBNN` reduces Frobenius RMSE by **66.8%** vs exact Boussinesq (`0.6320` $\to$ `0.2097`), reaches $R^2(b_{22}-b_{33}) = 0.6663$, and achieves **93.5%** 5-DoF 95% UQ coverage ($r = 0.978$) [M]; for 3D stretched-mesh *a posteriori* RANS validation, see the companion `cfd-openfoam-tbnn` repository.
 
 ### 5.2 Export to OpenFOAM, C++, and Rust
 
 Trained checkpoints export cleanly via `scripts/export_tbnn_openfoam.py` with zero Python runtime dependency:
 
 * **TorchScript (`tbnn_openfoam.pt`):** self-contained module (including `fvc::grad(U)` transpose, invariants, and realizability projection) for `LibTorch` / `tbnnFoam`;
-* **JSON ABI v1.0 (`tbnn_weights.json`):** portable weights, normalization statistics, and metadata for native **C/C++** or **Rust** (`PyO3`/`ndarray`) inference libraries.
+* **JSON ABI v1.1 (`tbnn_weights.json`):** portable weights, normalization statistics, ensemble/UQ metadata, and runtime contract for native **C++17** (`cfd-openfoam-tbnn`) and **Rust** (`cfd-kernels-rs`) inference engines.
 
 ## References
 

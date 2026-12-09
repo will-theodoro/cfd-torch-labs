@@ -154,3 +154,50 @@ def effective_eddy_viscosity_from_g1(
         return pos_neg_g1 * k_val / denom
 
     raise ValueError(f"Unknown scaling {scaling!r}. Expected 'ling2016' or 'wu2018'.")
+
+
+def split_implicit_explicit_anisotropy(
+    b_total: torch.Tensor,
+    g1: torch.Tensor,
+    grad_u: torch.Tensor,
+    k: torch.Tensor,
+    epsilon: torch.Tensor,
+    scaling: str = "ling2016",
+    max_norm: float | None = None,
+    eps_floor: float = 1.0e-12,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Conservatively split anisotropy ``b_total`` into implicit diffusion and explicit source.
+
+    Implements Wu, Xiao & Paterson's (2018) implicit/explicit Reynolds-stress decomposition
+    while preserving **exact stress conservation** even in antidiffusive cells where
+    ``g^(1) > 0``:
+
+        nu_t^eff = max(-g^(1), 0) * scale(S, k, eps)   >= 0
+        b_imp    = -(nu_t^eff / k) * S                 (treated implicitly via div(nu_t^eff grad U))
+        b_exp    = b_total - b_imp                     (treated explicitly as a source term)
+
+    Properties guaranteed for all signs of ``g^(1)``, both ``ling2016`` and ``wu2018`` scalings,
+    and after optional Lumley realizability projection on ``b_total``:
+      - ``nu_t^eff >= 0`` everywhere (diffusive operator remains unconditionally positive);
+      - ``b_imp + b_exp == b_total`` identically (no stress is silently dropped when ``g^(1) > 0``:
+        the antidiffusive ``g^(1) * T^(1)`` contribution moves cleanly into ``b_exp``);
+      - When ``g^(1) <= 0``, ``b_imp == g^(1) * T^(1)`` identically.
+
+    Returns:
+        Tuple ``(b_implicit, b_explicit, nu_t_eff)``.
+    """
+    nu_t_eff = effective_eddy_viscosity_from_g1(
+        g1=g1,
+        grad_u=grad_u,
+        k=k,
+        epsilon=epsilon,
+        scaling=scaling,
+        max_norm=max_norm,
+        eps_floor=eps_floor,
+    )
+    s_tensor, _ = decompose_velocity_gradient(grad_u, enforce_traceless_s=True)
+    k_val = k.reshape(s_tensor.shape[:-2] + (1, 1)).clamp_min(eps_floor)
+    nu_t_reshaped = nu_t_eff.reshape(s_tensor.shape[:-2] + (1, 1))
+    b_implicit = -(nu_t_reshaped / k_val) * s_tensor
+    b_explicit = b_total - b_implicit
+    return b_implicit, b_explicit, nu_t_eff
