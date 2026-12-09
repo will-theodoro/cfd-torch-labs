@@ -1,0 +1,14 @@
+# Real McConkey et al. (2021) square-duct DNS/k-omega SST dataset (Leave-Re-Out: unseen Re=2000)
+# Prepare via: uv run python scripts/data/prepare_mcconkey_duct.py --raw-dir data/raw/mcconkey --output-dir data/processed/square_duct
+source: "npz"
+train_files:
+  - "data/processed/square_duct/duct_Re1100.npz"
+  - "data/processed/square_duct/duct_Re1500.npz"
+  - "data/processed/square_duct/duct_Re1800.npz"
+  - "data/processed/square_duct/duct_Re2600.npz"
+  - "data/processed/square_duct/duct_Re3500.npz"
+val_files:
+  - "data/processed/square_duct/duct_Re2900.npz"
+test_files:
+  - "data/processed/square_duct/duct_Re2000.npz"
+openfoam_grad: false

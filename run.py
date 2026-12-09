@@ -1,21 +1,28 @@
-"""Unified extensible experiment launcher for cfd-torch-labs.
+"""Unified extensible Hydra-powered experiment launcher for cfd-torch-labs.
 
-Supports plugging in new CFD/SciML methods via ``METHOD_REGISTRY`` without changing
-the CLI dispatcher.
+Supports plugging in new CFD/SciML methods via ``METHOD_REGISTRY``, composing modular
+Hydra config groups (``dataset/``, ``features/``, ``model/``, ``training/``), arbitrary
+CLI dotlist overrides, and ``--multirun`` Cartesian sweeps.
 
 Examples:
     uv run python run.py --list-methods
     uv run python run.py --method pinn --config configs/pinn/cavity_re100_primitive.yaml
-    uv run python run.py --method tbnn --config configs/turbulence/gen1_ling2016/ling2016_duct_synthetic.yaml
+    uv run python run.py --method tbnn --config configs/turbulence/gen1_ling2016/ling2016_duct_synthetic.yaml training.lr=1e-3
+    uv run python run.py --method tbnn dataset=mcconkey_duct features=wu2018_wu47 model=residual_tbnn training=tbnn_mcconkey_dns
+    uv run python run.py --method tbnn --print-config dataset=duct_synthetic model=ensemble_tbnn features=wu2018_wu47
+    uv run python run.py --method tbnn --multirun seed=42,123 training.lr=1e-3,2e-3
 """
 
 from __future__ import annotations
 
 import argparse
 
+import yaml
+
 from src.core.registry import METHOD_REGISTRY, MODEL_REGISTRY
-from src.pipelines.pinn_config import load_config
-from src.pipelines.tbnn_config import load_tbnn_config
+from src.pipelines.hydra_utils import expand_multirun_overrides
+from src.pipelines.pinn_config import config_to_dict, load_config
+from src.pipelines.tbnn_config import load_tbnn_config, tbnn_config_to_dict
 from src.pipelines.tbnn_runner import train_tbnn
 from train import train as train_pinn
 
@@ -27,10 +34,15 @@ def _run_pinn(
     seed: int | None,
     run_dir: str | None,
     skip_eval: bool,
+    overrides: list[str] | None = None,
+    print_config: bool = False,
 ) -> None:
-    cfg = load_config(config)
+    cfg = load_config(config, overrides=overrides)
     if seed is not None:
         cfg.seed = seed
+    if print_config:
+        print(yaml.safe_dump(config_to_dict(cfg), sort_keys=False))
+        return
     train_pinn(cfg, device_str=device, run_dir=run_dir, skip_eval=skip_eval)
 
 
@@ -41,22 +53,27 @@ def _run_tbnn(
     seed: int | None,
     run_dir: str | None,
     skip_eval: bool,
+    overrides: list[str] | None = None,
+    print_config: bool = False,
 ) -> None:
-    cfg = load_tbnn_config(config)
+    cfg = load_tbnn_config(config, overrides=overrides)
     if seed is not None:
         cfg.seed = seed
+    if print_config:
+        print(yaml.safe_dump(tbnn_config_to_dict(cfg), sort_keys=False))
+        return
     train_tbnn(cfg, device_str=device, run_dir=run_dir, skip_eval=skip_eval)
 
 
 _DEFAULT_CONFIGS: dict[str, str] = {
-    "pinn": "configs/pinn/cavity_re100_primitive.yaml",
-    "tbnn": "configs/turbulence/gen1_ling2016/ling2016_duct_synthetic.yaml",
+    "pinn": "configs/pinn_config.yaml",
+    "tbnn": "configs/config.yaml",
 }
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Unified CFD experiment runner (PINN, TBNN, and future methods)."
+        description="Unified Hydra-powered CFD experiment runner (PINN, TBNN, and future methods)."
     )
     parser.add_argument(
         "--method",
@@ -68,7 +85,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--config",
         type=str,
         default=None,
-        help="Path to YAML configuration file (defaults per method).",
+        help="Path to Hydra YAML config file (defaults to configs/config.yaml or configs/pinn_config.yaml).",
     )
     parser.add_argument(
         "--device",
@@ -80,9 +97,25 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--run-dir", type=str, default=None)
     parser.add_argument("--skip-eval", action="store_true")
     parser.add_argument(
+        "-m",
+        "--multirun",
+        action="store_true",
+        help="Expand comma-separated Hydra overrides (e.g. seed=42,123) into a Cartesian sweep.",
+    )
+    parser.add_argument(
+        "--print-config",
+        action="store_true",
+        help="Print the resolved Hydra configuration YAML and exit without training.",
+    )
+    parser.add_argument(
         "--list-methods",
         action="store_true",
         help="List all registered CFD methods and models and exit.",
+    )
+    parser.add_argument(
+        "overrides",
+        nargs="*",
+        help="Optional Hydra dotlist overrides (e.g. dataset=mcconkey_duct training.lr=1e-3).",
     )
     return parser.parse_args(argv)
 
@@ -102,13 +135,21 @@ def main(argv: list[str] | None = None) -> None:
     if cfg_path is None:
         raise SystemExit(f"No default config for method {args.method!r}; pass --config.")
 
-    runner(
-        config=cfg_path,
-        device=args.device,
-        seed=args.seed,
-        run_dir=args.run_dir,
-        skip_eval=args.skip_eval,
+    override_batches = (
+        expand_multirun_overrides(args.overrides) if args.multirun else [list(args.overrides)]
     )
+    for idx, ov_batch in enumerate(override_batches, start=1):
+        if len(override_batches) > 1:
+            print(f"[cfd-torch-labs:multirun] Run {idx}/{len(override_batches)} overrides={ov_batch}")
+        runner(
+            config=cfg_path,
+            device=args.device,
+            seed=args.seed,
+            run_dir=args.run_dir if len(override_batches) == 1 else None,
+            skip_eval=args.skip_eval,
+            overrides=ov_batch or None,
+            print_config=args.print_config,
+        )
 
 
 if __name__ == "__main__":

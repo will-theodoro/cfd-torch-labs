@@ -1,0 +1,6 @@
+# Wu, Xiao & Paterson (2018) norm-bounded scaling + 47 polynomial invariants {S, R, A_p, A_k}
+scaling: "wu2018"
+invariant_set: "wu47"
+invariant_norm: "signed_log"
+max_norm: null
+standardize: true

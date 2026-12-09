@@ -6,6 +6,11 @@ from src.pipelines.benchmark_suite import (
     load_suite_config,
     run_benchmark_suite,
 )
+from src.pipelines.hydra_utils import (
+    compose_hydra_config,
+    expand_multirun_overrides,
+    load_hydra_yaml,
+)
 from src.pipelines.pinn_config import ExperimentConfig, load_config, save_config
 from src.pipelines.pinn_evaluation import evaluate_experiment
 from src.pipelines.tbnn_config import (
@@ -28,10 +33,13 @@ __all__ = [
     "SuiteEntry",
     "TBNNExperimentConfig",
     "build_tbnn_model",
+    "compose_hydra_config",
     "evaluate_experiment",
     "evaluate_tbnn_cases",
     "evaluate_tbnn_checkpoint",
+    "expand_multirun_overrides",
     "load_config",
+    "load_hydra_yaml",
     "load_suite_config",
     "load_tbnn_config",
     "run_benchmark_suite",

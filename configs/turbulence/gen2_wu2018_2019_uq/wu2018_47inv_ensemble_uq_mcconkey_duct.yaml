@@ -1,57 +1,13 @@
-# Ready-to-run config for real McConkey et al. (2021) Kaggle square duct data
-# Step 1: Download & extract https://www.kaggle.com/datasets/ryleymcconkey/ml-turbulence-dataset
-# Step 2: uv run python scripts/prepare_mcconkey_duct.py --raw-dir data/raw/mcconkey --output-dir data/processed/square_duct
-# Step 3: uv run python run.py --method tbnn --config configs/tbnn/mcconkey_wu2018_uq_npz.yaml
+# @package _global_
+# Gen 2b — Wu (2018) 47-Invariant Deep Ensemble UQ on Real McConkey Square-Duct DNS
+defaults:
+  - /dataset: mcconkey_duct
+  - /features: wu2018_wu47
+  - /model: ensemble_tbnn
+  - /training: tbnn_mcconkey_dns
+  - _self_
+
 experiment_name: "tbnn_mcconkey_wu2018_uq"
 seed: 42
 deterministic: false
 output_root: "outputs/runs"
-
-dataset:
-  source: "npz"
-  train_files:
-    - "data/processed/square_duct/duct_Re1100.npz"
-    - "data/processed/square_duct/duct_Re1500.npz"
-    - "data/processed/square_duct/duct_Re1800.npz"
-    - "data/processed/square_duct/duct_Re2600.npz"
-    - "data/processed/square_duct/duct_Re3500.npz"
-  val_files:
-    - "data/processed/square_duct/duct_Re2900.npz"
-  test_files:
-    - "data/processed/square_duct/duct_Re2000.npz"
-  openfoam_grad: false
-
-features:
-  scaling: "wu2018"
-  invariant_set: "wu47"
-  invariant_norm: "signed_log"
-  max_norm: null
-  standardize: true
-
-model:
-  name: "ensemble_tbnn"
-  n_invariants: 47
-  n_basis: 10
-  hidden_dim: 64
-  num_blocks: 4
-  ensemble_size: 5
-  activation: "silu"
-  dropout: 0.0
-  c_mu: 0.09
-
-training:
-  dtype: "float32"
-  epochs: 200
-  batch_size: 2048
-  lr: 2.0e-3
-  min_lr: 1.0e-5
-  weight_decay: 1.0e-5
-  beta_nll: 0.5
-  lambda_realizability: 1.0
-  lambda_coeff_l2: 1.0e-5
-  grad_clip: 5.0
-  enforce_realizability_eval: true
-  # McConkey 96x96 mesh is wall-stretched (~8.1x ratio); use cfd-openfoam-tbnn for 3D a posteriori RANS
-  run_aposteriori_solver: false
-  aposteriori_max_iter: 2500
-  log_every: 20

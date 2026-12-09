@@ -1,0 +1,5 @@
+# Gen 0 — Linear Boussinesq eddy-viscosity baseline
+name: "boussinesq"
+n_invariants: null  # Auto-inferred from features.invariant_set
+n_basis: 10
+c_mu: 0.09

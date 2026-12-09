@@ -412,12 +412,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Skip post-training evaluation and plotting.",
     )
+    parser.add_argument(
+        "overrides",
+        nargs="*",
+        help="Optional Hydra dotlist overrides (e.g. training.adam.epochs=1000).",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
-    cfg = load_config(args.config)
+    cfg = load_config(args.config, overrides=args.overrides or None)
     if args.seed is not None:
         cfg.seed = args.seed
     train(cfg, device_str=args.device, run_dir=args.run_dir, skip_eval=args.skip_eval)

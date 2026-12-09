@@ -1,0 +1,7 @@
+# Synthetic square-duct dataset (Leave-Re-Out: unseen Re=2000)
+# Verifies constitutive-law recovery, realizability, UQ, and 2D DST-I solver coupling (zero downloads).
+source: "synthetic_duct"
+train_reynolds: [1800.0, 2500.0, 3500.0]
+val_reynolds: [2900.0]
+test_reynolds: [2000.0]
+synthetic_grid_size: 48
