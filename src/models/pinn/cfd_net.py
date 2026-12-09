@@ -7,7 +7,7 @@ import math
 import torch
 from torch import nn
 
-from src.config import ExperimentConfig
+from src.pipelines.pinn_config import ExperimentConfig
 
 SMOOTH_ACTIVATIONS: dict[str, type[nn.Module]] = {
     "tanh": nn.Tanh,

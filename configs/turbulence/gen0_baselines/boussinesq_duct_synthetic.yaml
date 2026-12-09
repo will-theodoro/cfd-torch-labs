@@ -1,0 +1,35 @@
+# Gen 0 — Linear Boussinesq Baseline (Synthetic Square Duct Verification)
+experiment_name: "gen0_boussinesq_duct_synthetic"
+seed: 42
+deterministic: false
+output_root: "outputs/runs"
+
+dataset:
+  source: "synthetic_duct"
+  train_reynolds: [1800.0, 2500.0, 3500.0]
+  val_reynolds: [2900.0]
+  test_reynolds: [2000.0]
+  synthetic_grid_size: 48
+
+features:
+  scaling: "ling2016"
+  invariant_set: "pope5"
+  invariant_norm: "rational"
+  max_norm: null
+  standardize: true
+
+model:
+  name: "boussinesq"
+  n_invariants: 5
+  n_basis: 10
+  c_mu: 0.09
+
+training:
+  dtype: "float32"
+  epochs: 1
+  batch_size: 256
+  lr: 1.0e-3
+  enforce_realizability_eval: true
+  run_aposteriori_solver: true
+  aposteriori_max_iter: 1500
+  log_every: 1
