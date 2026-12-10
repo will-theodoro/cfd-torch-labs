@@ -6,7 +6,7 @@
 [![PyTorch 2.4+](https://img.shields.io/badge/PyTorch-2.4%2B-EE4C2C.svg)](pyproject.toml)
 [![Code style: Ruff](https://img.shields.io/badge/code%20style-ruff-261230.svg)](pyproject.toml)
 [![Docs: Interactive KaTeX](https://img.shields.io/badge/Docs-Interactive%20Mindmaps-0ea5e9.svg)](https://will-theodoro.github.io/cfd-torch-labs/)
-[![Notebooks: Jupyter / Colab](https://img.shields.io/badge/Notebooks-5%20Interactive%20Labs-F37626.svg?logo=jupyter)](notebooks/README.md)
+[![Notebooks: Jupyter / Colab](https://img.shields.io/badge/Notebooks-6%20Interactive%20Labs-F37626.svg?logo=jupyter)](notebooks/README.md)
 
 **Scientific Machine Learning for Computational Fluid Dynamics in PyTorch (CUDA / Apple MPS / CPU), engineered with exact mathematical Verification & Validation.**
 Bridges verified 2D Navier–Stokes **PINNs** (Ghia 1982: `1.07%` rel. $L_2$) and the evolution of **$SO(3)$-equivariant TBNN** turbulence closures from Ling et al. (2016) to Wu et al. (2018) 47 invariants, Deep Ensemble UQ, OpenFOAM export, and *a posteriori* secondary-flow RANS validation.
@@ -36,7 +36,7 @@ uv run python run.py --method tbnn --config configs/turbulence/gen2_wu2018_2019_
 > uv run pytest -v                                                                     # 89 float64 MMS, SO(3), Wu-2019, stretched-DNS, notebook & solver tests
 > ```
 >
-> 📖 **Full step-by-step guide by scenario:** **[`docs/REPRODUCIBILITY.md`](docs/REPRODUCIBILITY.md)** · 📓 **Interactive Jupyter / Google Colab labs (5 notebooks):** **[`notebooks/README.md`](notebooks/README.md)**.
+> 📖 **Full step-by-step guide by scenario:** **[`docs/REPRODUCIBILITY.md`](docs/REPRODUCIBILITY.md)** · 📓 **Interactive Jupyter / Google Colab labs (6 notebooks):** **[`notebooks/README.md`](notebooks/README.md)**.
 
 ---
 
@@ -54,13 +54,14 @@ Explore the offline KaTeX-rendered **interactive mindmaps** and **step-by-step d
 
 ### Interactive Jupyter & Google Colab Notebooks (`notebooks/`)
 
-Five self-contained interactive walkthrough notebooks (thin wrappers over `src/` and Hydra `configs/`, with `MODE = "quick"` vs `"full"` and one-click Colab badges — see **[`notebooks/README.md`](notebooks/README.md)**):
+Six self-contained interactive walkthrough notebooks ordered chronologically across the TBNN evolution (thin wrappers over `src/` and Hydra `configs/`, with `MODE = "quick"` vs `"full"` and one-click Colab badges — see **[`notebooks/README.md`](notebooks/README.md)**):
 
 1. [`01_pinn_cavity_kovasznay_ghia1982.ipynb`](notebooks/01_pinn_cavity_kovasznay_ghia1982.ipynb) — Kovasznay `float64` MMS verification + Lid-Driven Cavity PINN + Ghia (1982) validation.
 2. [`02_pope_basis_so3_and_lumley_realizability.ipynb`](notebooks/02_pope_basis_so3_and_lumley_realizability.ipynb) — Pope (1975) basis, Wu (2018) 47-invariant rank/parity diagnostics, $SO(3)$ equivariance (`< 1e-11`), and Lumley barycentric triangle.
-3. [`03_square_duct_dns_aposteriori_and_uq.ipynb`](notebooks/03_square_duct_dns_aposteriori_and_uq.ipynb) — Real McConkey/Pinelli $96\times 96$ stretched-mesh DNS (auto-fallback to synthetic), *a posteriori* secondary-flow RANS solver vs DNS `u_ref`, and 5-DoF UQ reliability diagrams.
-4. [`04_multigeometry_lgo_and_wu2019_optimal_nut.ipynb`](notebooks/04_multigeometry_lgo_and_wu2019_optimal_nut.ipynb) — Leave-Geometry-Out on unseen `periodic_hills`, controlled Gen 1 → Gen 2 ablation, and Wu (2019) optimal $\nu_t^*$ conditioning.
-5. [`05_openfoam_and_rust_deployment_bridge.ipynb`](notebooks/05_openfoam_and_rust_deployment_bridge.ipynb) — OpenFOAM ASCII I/O (`from_openfoam_grad`), JSON ABI v1.1 & TorchScript export, and `float64` parity verification.
+3. [`03_ling2016_tbnn_classic_square_duct.ipynb`](notebooks/03_ling2016_tbnn_classic_square_duct.ipynb) — **Gen 0 → Gen 1 (Ling, Kurzawski & Templeton 2016):** faithful 8×30 `LeakyReLU` Pope-5 `LingTBNN` vs linear Boussinesq on square duct, live `float64` $SO(3)$ rotation check on trained weights, learned $g^{(1\dots 10)}$, Lumley realizability gap, and *a posteriori* corner vortices.
+4. [`04_square_duct_dns_aposteriori_and_uq.ipynb`](notebooks/04_square_duct_dns_aposteriori_and_uq.ipynb) — **Gen 2 (Wu 2018 + UQ):** real McConkey/Pinelli $96\times 96$ stretched-mesh DNS (auto-fallback to synthetic), *a posteriori* secondary-flow RANS solver vs DNS `u_ref`, and 5-DoF UQ reliability diagrams.
+5. [`05_multigeometry_lgo_and_wu2019_optimal_nut.ipynb`](notebooks/05_multigeometry_lgo_and_wu2019_optimal_nut.ipynb) — **Phase 1 (Leave-Geometry-Out + Wu 2019 $\nu_t^*$):** controlled Gen 1 → Gen 2 ablation on unseen `periodic_hills` and Wu (2019) conditioning diagnostics.
+6. [`06_openfoam_and_rust_deployment_bridge.ipynb`](notebooks/06_openfoam_and_rust_deployment_bridge.ipynb) — **Deployment Bridge:** OpenFOAM ASCII I/O (`from_openfoam_grad`), JSON ABI v1.1 & TorchScript export, and `float64` parity verification.
 
 ---
 
