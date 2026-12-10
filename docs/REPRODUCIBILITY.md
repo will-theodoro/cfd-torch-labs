@@ -36,7 +36,12 @@ uv run python run.py --list-methods
 
 # Quick CPU/CUDA throughput check
 uv run python scripts/benchmark_gpu.py
+
+# Optional: launch the 5 interactive Jupyter / Google Colab walkthrough notebooks
+uv pip install jupyterlab
+uv run jupyter lab notebooks/
 ```
+*(See [`notebooks/README.md`](../notebooks/README.md) for direct Google Colab links and `MODE = "quick"` vs `"full"` instructions.)*
 
 ---
 
@@ -44,12 +49,12 @@ uv run python scripts/benchmark_gpu.py
 
 Use this scenario to verify all physics operators, $SO(3)$ equivariance, Lumley realizability, conservative $g^{(1)} > 0$ implicit/explicit splitting, and the full TBNN training pipeline **without downloading external datasets**.
 
-### Step 1: Run the `float64` Verification & Unit Test Suite (86 Tests)
+### Step 1: Run the `float64` Verification & Unit Test Suite (89 Tests)
 ```bash
 uv run ruff check .
 uv run pytest -v
 ```
-Expected result: `All checks passed!` and `86 passed` across `tests/physics/`, `tests/models/`, `tests/solvers/`, and `tests/integration/`.
+Expected result: `All checks passed!` and `89 passed` across `tests/physics/`, `tests/models/`, `tests/solvers/`, and `tests/integration/` (including automated structural + live execution tests for `notebooks/`).
 
 ### Step 2: Run a Single Synthetic TBNN Generation
 ```bash
@@ -233,7 +238,7 @@ To implement and benchmark a new turbulence closure against Gen 0–2 on identic
 | Symptom | Cause | Fix |
 | :--- | :--- | :--- |
 | `ValueError: dataset.val_reynolds must be non-empty` | Anti-leakage guard preventing test-set selection | Specify a held-out `val_reynolds` or `val_files` separate from `test_*`. |
-| `Skipping uniform-grid 2D DST-I solver for stretched mesh` | McConkey square-duct $96 \times 96$ grids are wall-stretched (~8.1× ratio) | Expected behavior; use `cfd-openfoam-tbnn` for 3D stretched-mesh *a posteriori* RANS (or upcoming Phase 4 stretched solver). |
+| `[A Posteriori WARNING] Solver did NOT converge` | 2D stretched-mesh $96 \times 96$ solver hit `aposteriori_max_iter` before reaching `aposteriori_tol` | Increase `training.aposteriori_max_iter` (e.g. `12000` for real $96 \times 96$ duct DNS) or run full 3D RANS via `cfd-openfoam-tbnn`. |
 | CUDA Out-Of-Memory on 4–6 GB GPUs | Large `batch_size` on `ensemble_tbnn` | Lower `training.batch_size` (e.g., `1024` → `512`) or run with `--device cpu`. |
 | `float64` error on macOS MPS | Apple Metal backend does not support `float64` | Pass `--device cpu` when running `pytest` or `float64` configs. |
 | `kaggle: command not found` | Kaggle CLI not installed in active `.venv` | Run `uv pip install kaggle` and verify `~/.kaggle/access_token`. |
