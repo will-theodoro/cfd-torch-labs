@@ -32,7 +32,7 @@ uv run python run.py --method tbnn --config configs/turbulence/gen2_wu2018_2019_
 > uv run python run.py --method tbnn dataset=duct_synthetic features=wu2018_wu47 model=wu2019_optimal_nut training.epochs=60
 > uv run python scripts/run_benchmark_suite.py --suite configs/turbulence/suites/leave_re_out_duct_synthetic.yaml
 > uv run python run.py --method pinn --config configs/pinn/cavity_re100_primitive.yaml  # Adam + L-BFGS + Ghia (1982) V&V
-> uv run pytest -v                                                                     # 80 float64 MMS, SO(3), Wu-2019, Hydra & solver tests
+> uv run pytest -v                                                                     # 84 float64 MMS, SO(3), Wu-2019, Hydra & solver tests
 > ```
 >
 > 📖 **Full step-by-step guide by scenario** (environment setup from scratch, Kaggle McConkey DNS download & prep, PINN Ghia 1982, OpenFOAM/Rust ABI v1.1 export, and extending with new closures): **[`docs/REPRODUCIBILITY.md`](docs/REPRODUCIBILITY.md)**.
@@ -55,7 +55,7 @@ Explore the offline KaTeX-rendered **interactive mindmaps** and **step-by-step d
 
 ## Verified Benchmark Results
 
-All results below were measured on an **NVIDIA RTX 3050 Laptop GPU** and are backed by **80 automated `float64` verification & unit tests** (exact Kovasznay MMS $< 10^{-11}$, exact $SO(3)$ invariance across all 47 Wu invariants $< 10^{-11}$ with verified functional Jacobian rank 11 and 27/20 $O(3)$ reflection parity, Pope-10 pointwise rank 5, exact Boussinesq / Wu-2018 $\nu_t^{\text{eff}}$ scaling, Wu-2019 optimal $\nu_t^*$ exact orthogonality $< 10^{-12}$, conservative $g^{(1)} > 0$ implicit/explicit splitting, Leave-Geometry-Out split guards, Hydra composition/sweeps, and exact spectral DST-I Poisson solver $< 10^{-13}$).
+All results below were measured on an **NVIDIA RTX 3050 Laptop GPU** and are backed by **84 automated `float64` verification & unit tests** (exact Kovasznay MMS $< 10^{-11}$, exact $SO(3)$ invariance across all 47 Wu invariants $< 10^{-11}$ with verified functional Jacobian rank 11 and 27/20 $O(3)$ reflection parity, Pope-10 pointwise rank 5, exact Boussinesq / SST `nut_rans` / Wu-2018 $\nu_t^{\text{eff}}$ scaling, Wu-2019 optimal $\nu_t^*$ exact orthogonality $< 10^{-12}$, conservative $g^{(1)} > 0$ implicit/explicit splitting, MPS CPU-`float64` solver fallback, bootstrapped Deep Ensembles & multi-level UQ reliability ECE, Leave-Geometry-Out split guards, multi-seed suite aggregation, Hydra composition/sweeps, and exact spectral DST-I Poisson solver $< 10^{-13}$).
 
 ### Track 1 — 2D Laminar Lid-Driven Cavity PINN ($Re = 100$)
 
@@ -94,26 +94,32 @@ Strict leave-$Re$-out generalization split over the real Kaggle DNS dataset (`ry
 
 - Shear-anisotropy generalization on unseen $Re = 2000$ DNS (`DeepEnsembleTBNN`): $b_{12}\; R^2 = 0.759$, $b_{13}\; R^2 = 0.718$, $b_{23}\; R^2 = 0.548$, error-uncertainty correlation $r = 0.978$.
 
-#### B) Real Multi-Geometry **Leave-Geometry-Out** Benchmark — Unseen Separated `periodic_hills` (McConkey et al., 2021)
+#### B) Real Multi-Geometry **Leave-Geometry-Out** Benchmark (3 Seeds + Controlled Ablation) — Unseen Separated `periodic_hills`
 
-Strict cross-geometry generalization split (`configs/turbulence/suites/leave_geometry_out_mcconkey_hills.yaml`, inverse-geometry-frequency balancing across 4 distinct flow families):
+Strict cross-geometry generalization split (`configs/turbulence/suites/leave_geometry_out_mcconkey_hills.yaml`, **3 independent seeds** `[42, 123, 7]`, inverse-geometry-frequency balancing across 4 distinct flow families, evaluated against **both** exact $C_\mu$ Boussinesq and the actual $k$-$\omega$ SST `nut_rans` field):
 - **Train (`470,220` cells):** `square_duct` + `parametric_bumps` + `converging_diverging_channel` + `curved_backward_facing_step`
 - **Val (`264,908` cells):** held-out cases from training families · **100% Unseen Test (`73,755` cells):** all 5 `periodic_hills` steepness cases ($\alpha = 0.5 \dots 1.5$, massive separation &amp; reattachment)
 
-| Model (Generation) | Test Frob. RMSE ↓ | Reduction vs. Boussinesq | $b^{\text{opt}}$ RMSE ↓ ($\nu_t^*$) | $b^{\perp}$ RMSE ↓ | Explicit Ratio | Post-Proj Unrealizable | UQ 95% Cov. (5-DoF) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Exact Linear Boussinesq** | `0.2770` | — | — | — | — | `0.00%` | — |
-| **Gen 1 — `LingTBNN` (2016, Pope-5)** | `0.2576` | `+7.0%` | `0.1175` | `0.2620` | `0.97` | `0.00%` | — |
-| **Gen 2a — `ResidualTBNN` (Wu 2018, 47-inv)** | `0.2231` | `+19.5%` | `0.0807` | `0.2230` | `0.86` | `0.00%` | — |
-| **Gen 2b — `Wu2019OptimalNutTBNN` ($\nu_t^*$ + ortho $b^\perp$)** | `0.2208` | `+20.3%` | **`0.0568`** | `0.2132` | `0.84` | `0.00%` | — |
-| **Gen 2c — `DeepEnsembleTBNN` (Wu-47 + $\beta$-NLL UQ)** | **`0.1973`** | **`+28.8%`** | `0.0588` | **`0.1923`** | **`0.83`** | `0.00%` | **`83.8%`** ($r = 0.569$) |
+| Model (Generation / Ablation) | Test Frob. RMSE ↓ (mean ± std) | vs. Exact Boussinesq | vs. Real SST `nut_rans` | $b^{\text{opt}}$ RMSE ↓ ($\nu_t^*$) | $b^{\perp}$ RMSE ↓ | UQ 68/95% Cov. (ECE) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Exact Linear Boussinesq** ($C_\mu = 0.09$) | `0.2770` | — | — | — | — | — |
+| **Real $k$-$\omega$ SST Baseline** (`nut_rans`) | `0.2756` | `+0.5%` | — | — | — | — |
+| **Gen 1a — `LingTBNN` (2016, LeakyReLU, Pope-5, 7.0k)** | `0.2263 ± 0.0030` | `+18.3% ± 1.1%` | `+17.9% ± 1.1%` | `0.1046 ± 0.0290` | `0.2357 ± 0.0153` | — |
+| **Gen 1b — `LingTBNN` (Ablation: Wu-47, 8.3k)** | `0.2023 ± 0.0030` | `+27.0% ± 1.1%` | `+26.6% ± 1.1%` | `0.0684 ± 0.0091` | `0.1958 ± 0.0022` | — |
+| **Gen 2a — `ResidualTBNN` (Wu-2018, 47-inv, 37.6k)** | `0.2169 ± 0.0074` | `+21.7% ± 2.7%` | `+21.3% ± 2.7%` | `0.0731 ± 0.0066` | `0.2148 ± 0.0096` | — |
+| **Gen 2b — `Wu2019OptimalNutTBNN` ($\nu_t^*$ + ortho $b^\perp$, 37.6k)** | `0.2175 ± 0.0045` | `+21.5% ± 1.6%` | `+21.1% ± 1.6%` | `0.0582 ± 0.0015` | `0.2092 ± 0.0048` | — |
+| **Gen 2c — `DeepEnsembleTBNN` (Wu-47 + Bootstrapped UQ)** | **`0.1993 ± 0.0017`** | **`+28.1% ± 0.6%`** | **`+27.7% ± 0.6%`** | **`0.0571 ± 0.0011`** | **`0.1933 ± 0.0017`** | **`68.4%/83.5%` (`0.078`)** |
 
-- **Scientific takeaway:** On 100% unseen separated `periodic_hills`, `LingTBNN` (2016) drops from `59.2%` (in-family duct) to `+7.0%` while dumping `97%` of stress into the explicit forcing (`b_opt` RMSE `0.1175` — reproducing Wu et al. 2019's RANS ill-conditioning diagnosis). Wu (2018) 47 invariants nearly triple the gain (`+19.5%`), **`Wu2019OptimalNutTBNN`** (same `37.6k` params) cuts optimal eddy-viscosity error $b^{\text{opt}}$ RMSE by another **29.6%** (`0.0807` → `0.0568`) with $\nu_t^{\text{eff}} \ge 0$ and $\langle b^\perp, S \rangle_F = 0$ by construction, and `DeepEnsembleTBNN` reaches `+28.8%` while flagging the cross-geometry OOD shift (`83.8%` vs `93.5%` in-family).
+- **Scientific takeaways (3-seed controlled ablation):**
+  1. **Feature representation dominates cross-geometry transfer:** Upgrading `LingTBNN` (faithful 2016 `LeakyReLU`) from Pope-5 to **Wu-47** invariants on the exact same compact 8.3k-parameter MLP delivers **+8.7 percentage points** (`0.2263` → `0.2023`), outperforming the larger single `ResidualTBNN` (`0.2169 ± 0.0074`, which exhibits higher seed variance under cross-geometry shift).
+  2. **Explicit $\nu_t^*$ conditioning & variance reduction:** `Wu2019OptimalNutTBNN` guarantees $\nu_t^{\text{eff}} \ge 0$ and $\langle b^\perp, S \rangle_F < 10^{-12}$ by construction and cuts $b^{\text{opt}}$ RMSE variance by **4.4×** vs `ResidualTBNN` (`0.0582 ± 0.0015` vs `0.0731 ± 0.0066`; note `Wu2019OptimalNutTBNN` directly includes `lambda_nut_star` in its loss).
+  3. **Bootstrapped Deep Ensemble UQ calibration:** `DeepEnsembleTBNN` achieves the best accuracy and tightest variance (`0.1993 ± 0.0017`), matches the exact nominal 1-sigma coverage (**`68.4%`** vs `68.3%`), and honestly exhibits heavy-tailed OOD undercoverage at 95% (**`83.5%`**, 5-level `ECE = 0.078`, error-uncertainty correlation $r = 0.568 \pm 0.006$) on an unseen separated flow geometry.
+  4. **Actual $k$-$\omega$ SST `nut_rans` vs $C_\mu$ Boussinesq:** Both linear baselines score nearly identically (`0.2756` vs `0.2770`), confirming that nonlinear anisotropy closures improve over the actual SST eddy-viscosity field by `+27.7% ± 0.6%`.
 
-#### C) Zero-Download Synthetic Verification Benchmark &amp; Mathematical Properties
+#### C) Zero-Download Synthetic Pipeline Verification &amp; Mathematical Properties
 
 > [!NOTE]
-> The built-in synthetic configs under `configs/turbulence/` (`*_synthetic.yaml`) evaluate on a controlled synthetic constitutive law (`generate_synthetic_square_duct_case`) for fast, zero-download pipeline verification (training, realizability, UQ calibration, and Wu 2018 implicit/explicit 2D secondary-flow solver coupling). Because the synthetic target lies in the Pope tensor family, synthetic runs verify constitutive-law recovery rather than physical turbulence modeling; use the McConkey DNS benchmark above for physical generalization claims.
+> The built-in synthetic configs under `configs/turbulence/` (`*_synthetic.yaml`) evaluate on a controlled synthetic constitutive law (`generate_synthetic_square_duct_case`) strictly for **fast, zero-download pipeline verification** (training, realizability, UQ calibration, and 2D DST-I solver coupling). Because the synthetic target lies in the Pope tensor family, synthetic runs verify code/constitutive recovery rather than physical turbulence modeling; use the real McConkey DNS/LES benchmarks above for scientific generalization claims. Under consistent optimal-$\nu_t^*$ reference splitting (`Re = 2000`, `48×48`), one-way secondary-flow verification reaches `10.46%` rel-$L_2$ (vs `100%` Boussinesq), while two-way feedback reaches `50.70%` (non-converged residual `9.1e-3`, flagged automatically via console warning), directly illustrating the *a priori* vs *a posteriori* distribution-shift gap addressed by differentiable RANS solvers.
 
 - **Mathematical structure:**
   - The 10 Pope (1975) basis tensors span the 5D space of symmetric trace-free 3×3 tensors (pointwise rank 5); basis coefficients $g^{(n)}$ are regularized via `lambda_coeff_l2`.
@@ -238,6 +244,8 @@ The formulations, tensor bases, benchmarks, and probabilistic architectures impl
 - **Pinelli, A., Uhlmann, M., Sekimoto, A., & Kawahara, G. (2010).** *Reynolds number dependence of mean flow structure in square duct turbulence.* Journal of Fluid Mechanics, 644, 107–122.
 - **Pirozzoli, S., Modesti, D., Orlandi, P., & Grasso, F. (2018).** *Turbulence and secondary motions in square duct flow.* Journal of Fluid Mechanics, 840, 631–655.
 - **McConkey, R., Yee, E., & Lien, F.-S. (2021).** *A curated dataset for data-driven turbulence modelling.* Scientific Data, 8, 255.
+- **McConkey, R., Kalia, N., Yee, E., & Lien, F.-S. (2024).** *Realizability-informed machine learning for turbulence anisotropy mappings.* arXiv:2406.11603 (flat-plate boundary-layer extension in the curated Kaggle dataset).
+- **Matai, R., & Durbin, P. A. (2019).** *Large-eddy simulation of turbulent flow over a parametric set of bumps.* Journal of Fluid Mechanics, 866, 503–525.
 
 ### Physics-Informed Neural Networks (PINNs)
 - **Raissi, M., Perdikaris, P., & Karniadakis, G. E. (2019).** *Physics-informed neural networks: A deep learning framework for solving forward and inverse problems involving nonlinear partial differential equations.* Journal of Computational Physics, 378, 686–707.
@@ -257,9 +265,9 @@ Every external dataset used in benchmarks is documented here with full license a
 Created by **Ryley McConkey, Eugene Yee, and Fue-Sang Lien** (University of Waterloo):
 
 - **Source (Kaggle):** [ryleymcconkey/ml-turbulence-dataset](https://www.kaggle.com/datasets/ryleymcconkey/ml-turbulence-dataset) (DOI: `10.34740/kaggle/dsv/2637500`)
-- **Original Paper:** McConkey, R., Yee, E., & Lien, F.-S. (2021). *A curated dataset for data-driven turbulence modelling*. Scientific Data, 8(1), 255. DOI: [10.1038/s41597-021-01034-2](https://doi.org/10.1038/s41597-021-01034-2)
+- **Original Paper:** McConkey, R., Yee, E., & Lien, F.-S. (2021). *A curated dataset for data-driven turbulence modelling*. Scientific Data, 8(1), 255. DOI: [10.1038/s41597-021-01034-2](https://doi.org/10.1038/s41597-021-01034-2) (29 cases across 5 flow families). The current Kaggle release also includes 9 zero-pressure-gradient flat-plate cases (`fp_*`) analyzed in McConkey, Kalia, Yee & Lien (2024, [arXiv:2406.11603](https://arxiv.org/abs/2406.11603)), totaling 38 cases across 6 families.
 - **Data License:** [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/)
-- **Modifications:** The original data are **not redistributed** in this repository. Users fetch the raw CSVs directly from Kaggle; local scripts (`scripts/data/prepare_mcconkey_duct.py`) filter flow cases, convert fields into Pope/Ling tensor conventions, compute nondimensional invariants, and pack arrays into local git-ignored `.npz` tensors for PyTorch training.
+- **Modifications:** The original data are **not redistributed** in this repository. Users fetch the raw CSVs directly from Kaggle; local scripts (`scripts/data/prepare_mcconkey_duct.py`, `scripts/data/prepare_mcconkey_all.py`) filter flow cases, convert fields into Pope/Ling tensor conventions, compute nondimensional invariants, and pack arrays into local git-ignored `.npz` tensors for PyTorch training.
 
 > **Licensing Note:** The MIT license of this repository applies exclusively to its source code. Each external dataset remains governed by its original license (e.g., CC BY 4.0 for McConkey et al., 2021).
 

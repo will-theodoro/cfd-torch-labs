@@ -164,14 +164,24 @@ def solve_duct_secondary_flow(
             ``||div(nu_eff grad Omega) - (V dOmega/dy + W dOmega/dz) + S_Omega||_2 / ||S_Omega||_2``.
         cfl: Stability safety factor in (0, 0.9].
         wall_relax: Under-relaxation factor for Thom's no-slip wall vorticity BC.
-        device: Torch compute device.
+        device: Torch compute device. Note: Apple Silicon ``mps`` does not support ``float64``;
+            when ``device.type == "mps"``, this solver automatically falls back to CPU in
+            ``float64`` to preserve ``< 1e-13`` spectral DST-I precision.
         closure_fn: Optional callable ``(v_vel, w_vel) -> (b_perp_grid, nu_t_grid)`` for
             two-way iterative a posteriori coupling where the closure is re-evaluated as
             secondary velocities (V, W) evolve.
         closure_update_every: Iteration cadence for invoking ``closure_fn``.
         check_every: Iteration cadence for host-side convergence checks (reduces GPU syncs).
+
+    Notes:
+        Uses the standard isotropic eddy-diffusivity vorticity transport approximation
+        ``div(nu_eff grad Omega_x)``, omitting higher-order cross-derivatives of spatially
+        varying ``nu_eff`` from ``curl(div(2 nu_eff S))``.
     """
     dev = device if device is not None else torch.device("cpu")
+    if dev.type == "mps":
+        # Apple Metal (MPS) lacks float64 support; run exact float64 DST-I solver on CPU.
+        dev = torch.device("cpu")
     dtype = torch.float64
 
     b_t = torch.as_tensor(b_grid, device=dev, dtype=dtype)
@@ -353,26 +363,29 @@ def evaluate_aposteriori_duct_flow(
     device: torch.device | None = None,
     b_nonlinear_pred_grid: np.ndarray | None = None,
     nu_t_pred_grid: np.ndarray | None = None,
+    b_nonlinear_ref_grid: np.ndarray | None = None,
+    nu_t_ref_grid: np.ndarray | None = None,
     closure_fn: ClosureCallback | None = None,
 ) -> tuple[dict[str, Any], dict[str, SecondaryFlowSolution]]:
-    """Run Wu (2018) implicit/explicit secondary-flow RANS evaluation for Ref, Boussinesq, TBNN.
+    """Run Wu (2018/2019) implicit/explicit secondary-flow RANS evaluation for Ref, Boussinesq, TBNN.
 
-    Avoids double-counting linear eddy viscosity:
-      - Reference: implicit ``nu_t_ref = C_mu * k^2 / eps`` + explicit ``b_perp_ref = b_ref - b_bous``
-      - Boussinesq: implicit ``nu_t_ref = C_mu * k^2 / eps`` + explicit ``b_perp_bous = 0`` (exact V=W=0)
+    Avoids double-counting linear eddy viscosity and guarantees consistent reference diffusion:
+      - Reference: implicit ``nu_t_ref`` (optimal ``nu_t*(b_ref)`` when provided via
+        ``nu_t_ref_grid`` / ``b_nonlinear_ref_grid``, else ``C_mu * k^2 / eps``) + explicit
+        ``b_perp_ref``.
+      - Boussinesq: implicit ``nu_t_bous = C_mu * k^2 / eps`` + explicit ``b_perp_bous = 0``
+        (exact V = W = 0).
       - TBNN: implicit ``nu_t_pred`` (or ``nu_t_ref``) + explicit ``b_perp_pred``
         (``b_nonlinear_pred_grid`` when provided, else ``b_pred - b_bous``).
-
-    Methodological note:
-        When ``closure_fn`` is provided, the TBNN solution is obtained via two-way iterative
-        re-evaluation of ``(b_perp, nu_t^eff)`` on the evolving ``(V, W)`` field, whereas the
-        reference solution ``sol_ref`` uses the stationary reference anisotropy field ``b_ref``.
-        Consequently, the reported ``tbnn_*_rel_l2`` errors measure the combined effect of
-        constitutive prediction error and two-way coupling discrepancy relative to ``sol_ref``.
     """
-    nu_t_ref = c_mu * (np.maximum(k_grid, 1e-12) ** 2) / np.maximum(eps_grid, 1e-12)
+    nu_t_bous = c_mu * (np.maximum(k_grid, 1e-12) ** 2) / np.maximum(eps_grid, 1e-12)
+    if b_nonlinear_ref_grid is not None and nu_t_ref_grid is not None:
+        b_perp_ref = b_nonlinear_ref_grid
+        nu_t_ref = nu_t_ref_grid
+    else:
+        b_perp_ref = b_ref_grid - b_boussinesq_grid
+        nu_t_ref = nu_t_bous
 
-    b_perp_ref = b_ref_grid - b_boussinesq_grid
     b_perp_bous = np.zeros_like(b_boussinesq_grid)
     if b_nonlinear_pred_grid is not None:
         b_perp_tbnn = b_nonlinear_pred_grid
@@ -384,7 +397,7 @@ def evaluate_aposteriori_duct_flow(
     sol_ref = solve_duct_secondary_flow(
         b_perp_ref, k_grid, dy=dy, dz=dz, nu=nu, nu_t_grid=nu_t_ref, max_iter=max_iter, device=device
     )
-    sol_tbnn = solve_duct_secondary_flow(
+    sol_tbnn_oneway = solve_duct_secondary_flow(
         b_perp_tbnn,
         k_grid,
         dy=dy,
@@ -393,21 +406,36 @@ def evaluate_aposteriori_duct_flow(
         nu_t_grid=nu_t_tbnn,
         max_iter=max_iter,
         device=device,
-        closure_fn=closure_fn,
+        closure_fn=None,
     )
+    if closure_fn is not None:
+        sol_tbnn = solve_duct_secondary_flow(
+            b_perp_tbnn,
+            k_grid,
+            dy=dy,
+            dz=dz,
+            nu=nu,
+            nu_t_grid=nu_t_tbnn,
+            max_iter=max_iter,
+            device=device,
+            closure_fn=closure_fn,
+        )
+    else:
+        sol_tbnn = sol_tbnn_oneway
     sol_bous = solve_duct_secondary_flow(
         b_perp_bous,
         k_grid,
         dy=dy,
         dz=dz,
         nu=nu,
-        nu_t_grid=nu_t_ref,
+        nu_t_grid=nu_t_bous,
         max_iter=max_iter,
         device=device,
     )
 
     speed_ref = np.hypot(sol_ref.v_mean, sol_ref.w_mean)
     speed_tbnn = np.hypot(sol_tbnn.v_mean, sol_tbnn.w_mean)
+    speed_tbnn_oneway = np.hypot(sol_tbnn_oneway.v_mean, sol_tbnn_oneway.w_mean)
     speed_bous = np.hypot(sol_bous.v_mean, sol_bous.w_mean)
 
     def _rel_l2(pred: np.ndarray, ref: np.ndarray) -> float:
@@ -420,9 +448,12 @@ def evaluate_aposteriori_duct_flow(
         "tbnn_w_rel_l2": _rel_l2(sol_tbnn.w_mean, sol_ref.w_mean),
         "tbnn_speed_rel_l2": _rel_l2(speed_tbnn, speed_ref),
         "tbnn_psi_rel_l2": _rel_l2(sol_tbnn.psi, sol_ref.psi),
+        "tbnn_oneway_speed_rel_l2": _rel_l2(speed_tbnn_oneway, speed_ref),
+        "tbnn_oneway_psi_rel_l2": _rel_l2(sol_tbnn_oneway.psi, sol_ref.psi),
         "boussinesq_speed_rel_l2": _rel_l2(speed_bous, speed_ref),
         "peak_secondary_speed_ref": float(speed_ref.max()),
         "peak_secondary_speed_tbnn": float(speed_tbnn.max()),
+        "peak_secondary_speed_tbnn_oneway": float(speed_tbnn_oneway.max()),
         "peak_secondary_speed_boussinesq": float(speed_bous.max()),
         "psi_abs_max_ref": float(np.abs(sol_ref.psi).max()),
         "psi_abs_max_tbnn": float(np.abs(sol_tbnn.psi).max()),
@@ -430,18 +461,26 @@ def evaluate_aposteriori_duct_flow(
         "solver_converged": {
             "ref": sol_ref.converged,
             "tbnn": sol_tbnn.converged,
+            "tbnn_oneway": sol_tbnn_oneway.converged,
             "boussinesq": sol_bous.converged,
         },
         "solver_iterations": {
             "ref": sol_ref.iterations,
             "tbnn": sol_tbnn.iterations,
+            "tbnn_oneway": sol_tbnn_oneway.iterations,
             "boussinesq": sol_bous.iterations,
         },
         "solver_pde_residual": {
             "ref": sol_ref.final_pde_residual,
             "tbnn": sol_tbnn.final_pde_residual,
+            "tbnn_oneway": sol_tbnn_oneway.final_pde_residual,
             "boussinesq": sol_bous.final_pde_residual,
         },
     }
-    solutions = {"ref": sol_ref, "tbnn": sol_tbnn, "boussinesq": sol_bous}
+    solutions = {
+        "ref": sol_ref,
+        "tbnn": sol_tbnn,
+        "tbnn_oneway": sol_tbnn_oneway,
+        "boussinesq": sol_bous,
+    }
     return metrics, solutions

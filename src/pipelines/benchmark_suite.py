@@ -18,6 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import yaml
 
 from src.pipelines.tbnn_config import load_tbnn_config, tbnn_config_to_dict
@@ -44,6 +45,7 @@ class BenchmarkSuiteConfig:
     output_root: str
     entries: tuple[SuiteEntry, ...]
     seed_override: int | None = None
+    seeds: tuple[int, ...] = ()
 
 
 def load_suite_config(path: str | Path) -> BenchmarkSuiteConfig:
@@ -62,12 +64,15 @@ def load_suite_config(path: str | Path) -> BenchmarkSuiteConfig:
         )
         for item in entries_raw
     )
+    seeds_raw = raw.get("seeds")
+    seeds = tuple(int(s) for s in seeds_raw) if seeds_raw else ()
     return BenchmarkSuiteConfig(
         suite_name=str(raw.get("suite_name", suite_path.stem)),
         description=str(raw.get("description", "")),
         output_root=str(raw.get("output_root", "outputs/runs")),
         entries=entries,
         seed_override=int(raw["seed_override"]) if raw.get("seed_override") is not None else None,
+        seeds=seeds,
     )
 
 
@@ -81,15 +86,27 @@ def _sha256_resolved_dict(payload: dict[str, Any]) -> str:
 
 
 def _format_markdown_table(rows: list[dict[str, Any]]) -> str:
+    has_sst = any(r.get("rans_sst_rmse_frobenius") is not None for r in rows)
+    sst_hdr = " vs SST nut |" if has_sst else ""
+    sst_sep = " :---: |" if has_sst else ""
     header = (
-        "| Label | Generation | Model | Invariants | Frob RMSE | vs Boussinesq | "
+        f"| Label | Generation | Model | Invariants | Frob RMSE | vs Boussinesq |{sst_hdr} "
         "$R^2(b_{22}-b_{33})$ | $b^{\\text{opt}}$ RMSE | $b^{\\perp}$ RMSE | "
-        "Explicit Ratio | Unrealizable | UQ 95% Cov | Elapsed (s) |\n"
-        "| :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |"
+        "Explicit Ratio | Unrealizable | UQ 68/95% (ECE) | Elapsed (s) |\n"
+        f"| :--- | :--- | :--- | :--- | :---: | :---: |{sst_sep} :---: | :---: | :---: | :---: | :---: | :---: | :---: |"
     )
     lines = [header]
     for r in rows:
-        uq_str = f"{r['uq_coverage_95']:.1%}" if r["uq_coverage_95"] is not None else "—"
+        if r.get("uq_coverage_95") is not None:
+            c68 = r.get("uq_coverage_68")
+            ece = r.get("uq_calibration_ece")
+            uq_str = (
+                f"{c68:.1%}/{r['uq_coverage_95']:.1%} ({ece:.3f})"
+                if (c68 is not None and ece is not None)
+                else f"{r['uq_coverage_95']:.1%}"
+            )
+        else:
+            uq_str = "—"
         b_opt_s = f"{r['b_opt_lin_rmse']:.4f}" if r.get("b_opt_lin_rmse") is not None else "—"
         b_perp_s = f"{r['b_perp_rmse']:.4f}" if r.get("b_perp_rmse") is not None else "—"
         exp_r = (
@@ -97,11 +114,103 @@ def _format_markdown_table(rows: list[dict[str, Any]]) -> str:
             if r.get("pred_explicit_anisotropy_ratio") is not None
             else "—"
         )
+        sst_cell = (
+            f" {r['rmse_reduction_vs_sst_pct']:+.1f}% |"
+            if (has_sst and r.get("rmse_reduction_vs_sst_pct") is not None)
+            else (" — |" if has_sst else "")
+        )
         lines.append(
             f"| {r['label']} | `{r['generation']}` | `{r['model']}` | `{r['invariant_set']}` "
-            f"| {r['rmse_frobenius']:.4f} | {r['rmse_reduction_vs_boussinesq_pct']:+.1f}% "
-            f"| {r['r2_b22_minus_b33']:.4f} | {b_opt_s} | {b_perp_s} | {exp_r} "
+            f"| {r['rmse_frobenius']:.4f} | {r['rmse_reduction_vs_boussinesq_pct']:+.1f}% |{sst_cell} "
+            f"{r['r2_b22_minus_b33']:.4f} | {b_opt_s} | {b_perp_s} | {exp_r} "
             f"| {r['final_unrealizable_rate']:.2%} | {uq_str} | {r['elapsed_seconds']:.1f} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def _aggregate_multiseed_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Aggregate per-entry metrics across multiple seeds into mean +/- std summaries."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        grouped.setdefault(r["label"], []).append(r)
+
+    agg: list[dict[str, Any]] = []
+    metric_keys = (
+        "rmse_frobenius",
+        "rmse_reduction_vs_boussinesq_pct",
+        "rmse_reduction_vs_sst_pct",
+        "r2_b22_minus_b33",
+        "b_opt_lin_rmse",
+        "b_perp_rmse",
+        "pred_explicit_anisotropy_ratio",
+        "uq_coverage_68",
+        "uq_coverage_95",
+        "uq_calibration_ece",
+        "uq_error_corr",
+    )
+    for label, group in grouped.items():
+        first = group[0]
+        item: dict[str, Any] = {
+            "label": label,
+            "generation": first["generation"],
+            "model": first["model"],
+            "invariant_set": first["invariant_set"],
+            "n_seeds": len(group),
+            "seeds": [int(g["seed"]) for g in group],
+        }
+        for mk in metric_keys:
+            vals = [float(g[mk]) for g in group if g.get(mk) is not None]
+            if vals:
+                item[f"{mk}_mean"] = float(np.mean(vals))
+                item[f"{mk}_std"] = float(np.std(vals, ddof=1)) if len(vals) > 1 else 0.0
+            else:
+                item[f"{mk}_mean"] = None
+                item[f"{mk}_std"] = None
+        agg.append(item)
+    return agg
+
+
+def _format_aggregated_markdown_table(agg_rows: list[dict[str, Any]]) -> str:
+    has_sst = any(r.get("rmse_reduction_vs_sst_pct_mean") is not None for r in agg_rows)
+    sst_hdr = " vs SST nut |" if has_sst else ""
+    sst_sep = " :---: |" if has_sst else ""
+    header = (
+        f"| Label | Model | Invariants | Seeds | Frob RMSE (mean ± std) | vs Boussinesq |{sst_hdr} "
+        "$b^{\\text{opt}}$ RMSE | $b^{\\perp}$ RMSE | UQ 68/95% (ECE) |\n"
+        f"| :--- | :--- | :--- | :---: | :---: | :---: |{sst_sep} :---: | :---: | :---: |"
+    )
+    lines = [header]
+    for r in agg_rows:
+        frob = f"{r['rmse_frobenius_mean']:.4f} ± {r['rmse_frobenius_std']:.4f}"
+        bous = (
+            f"{r['rmse_reduction_vs_boussinesq_pct_mean']:+.1f}% ± "
+            f"{r['rmse_reduction_vs_boussinesq_pct_std']:.1f}%"
+        )
+        sst_cell = (
+            f" {r['rmse_reduction_vs_sst_pct_mean']:+.1f}% ± {r['rmse_reduction_vs_sst_pct_std']:.1f}% |"
+            if (has_sst and r.get("rmse_reduction_vs_sst_pct_mean") is not None)
+            else (" — |" if has_sst else "")
+        )
+        b_opt = (
+            f"{r['b_opt_lin_rmse_mean']:.4f} ± {r['b_opt_lin_rmse_std']:.4f}"
+            if r.get("b_opt_lin_rmse_mean") is not None
+            else "—"
+        )
+        b_perp = (
+            f"{r['b_perp_rmse_mean']:.4f} ± {r['b_perp_rmse_std']:.4f}"
+            if r.get("b_perp_rmse_mean") is not None
+            else "—"
+        )
+        if r.get("uq_coverage_95_mean") is not None:
+            uq_str = (
+                f"{r['uq_coverage_68_mean']:.1%}/{r['uq_coverage_95_mean']:.1%} "
+                f"({r['uq_calibration_ece_mean']:.3f})"
+            )
+        else:
+            uq_str = "—"
+        lines.append(
+            f"| {r['label']} | `{r['model']}` | `{r['invariant_set']}` | {r['n_seeds']} "
+            f"| {frob} | {bous} |{sst_cell} {b_opt} | {b_perp} | {uq_str} |"
         )
     return "\n".join(lines) + "\n"
 
@@ -125,75 +234,107 @@ def run_benchmark_suite(
     )
     suite_dir.mkdir(parents=True, exist_ok=True)
 
-    effective_seed = seed_override if seed_override is not None else suite.seed_override
+    if seed_override is not None:
+        seed_schedule: list[int | None] = [int(seed_override)]
+    elif suite.seeds:
+        seed_schedule = [int(s) for s in suite.seeds]
+    elif suite.seed_override is not None:
+        seed_schedule = [int(suite.seed_override)]
+    else:
+        seed_schedule = [None]
+
+    multi_seed = len(seed_schedule) > 1
     rows: list[dict[str, Any]] = []
 
     for idx, entry in enumerate(suite.entries, start=1):
         cfg_path = Path(entry.config)
-        cfg = load_tbnn_config(cfg_path, overrides=list(entry.overrides) or None)
-        if effective_seed is not None:
-            cfg.seed = effective_seed
-        if epochs_override is not None:
-            cfg.training.epochs = int(epochs_override)
-            cfg.training.log_every = min(cfg.training.log_every, max(cfg.training.epochs, 1))
-        if disable_aposteriori:
-            cfg.training.run_aposteriori_solver = False
-        resolved_sha = _sha256_resolved_dict(tbnn_config_to_dict(cfg))
+        for run_seed in seed_schedule:
+            cfg = load_tbnn_config(cfg_path, overrides=list(entry.overrides) or None)
+            if run_seed is not None:
+                cfg.seed = run_seed
+            if epochs_override is not None:
+                cfg.training.epochs = int(epochs_override)
+                cfg.training.log_every = min(cfg.training.log_every, max(cfg.training.epochs, 1))
+            if disable_aposteriori:
+                cfg.training.run_aposteriori_solver = False
+            resolved_sha = _sha256_resolved_dict(tbnn_config_to_dict(cfg))
 
-        entry_dir = suite_dir / f"{idx:02d}_{entry.generation}_{cfg.model.name}"
-        t0 = time.perf_counter()
-        train_tbnn(cfg, device_str=device_str, run_dir=entry_dir, skip_eval=False)
-        elapsed = time.perf_counter() - t0
+            suffix = f"_seed{cfg.seed}" if multi_seed else ""
+            entry_dir = suite_dir / f"{idx:02d}_{entry.generation}_{cfg.model.name}{suffix}"
+            t0 = time.perf_counter()
+            train_tbnn(cfg, device_str=device_str, run_dir=entry_dir, skip_eval=False)
+            elapsed = time.perf_counter() - t0
 
-        metrics = json.loads((entry_dir / "metrics.json").read_text(encoding="utf-8"))
-        overall = metrics["overall_test"]
-        bous = overall.get("boussinesq_baseline", {})
-        uq = overall.get("uq_calibration")
-        cond = overall.get("wu2019_conditioning", {})
+            metrics = json.loads((entry_dir / "metrics.json").read_text(encoding="utf-8"))
+            overall = metrics["overall_test"]
+            bous = overall.get("boussinesq_baseline", {})
+            sst = overall.get("rans_sst_baseline")
+            uq = overall.get("uq_calibration")
+            cond = overall.get("wu2019_conditioning", {})
 
-        rows.append(
-            {
-                "label": entry.label,
-                "generation": entry.generation,
-                "config_path": str(cfg_path),
-                "overrides": list(entry.overrides),
-                "config_sha256": resolved_sha,
-                "model": metrics["model"],
-                "invariant_set": metrics["invariant_set"],
-                "scaling": metrics["scaling"],
-                "seed": cfg.seed,
-                "epochs": cfg.training.epochs,
-                "rmse_frobenius": float(overall["rmse_frobenius"]),
-                "boussinesq_rmse_frobenius": float(bous.get("rmse_frobenius", float("nan"))),
-                "rmse_reduction_vs_boussinesq_pct": float(
-                    bous.get("tbnn_frob_rmse_reduction_pct", 0.0)
-                ),
-                "r2_b22_minus_b33": float(overall["normal_diff_b22_minus_b33"]["r2"]),
-                "b_opt_lin_rmse": float(cond["b_opt_lin_rmse"]) if "b_opt_lin_rmse" in cond else None,
-                "b_perp_rmse": float(cond["b_perp_rmse"]) if "b_perp_rmse" in cond else None,
-                "pred_explicit_anisotropy_ratio": (
-                    float(cond["pred_explicit_anisotropy_ratio"])
-                    if "pred_explicit_anisotropy_ratio" in cond
-                    else None
-                ),
-                "final_unrealizable_rate": float(overall["realizability_violation_rate"]),
-                "raw_unrealizable_rate": float(overall.get("raw_realizability_violation_rate", 0.0)),
-                "uq_coverage_95": float(uq["coverage_95pct"]) if uq is not None else None,
-                "uq_error_corr": float(uq["error_uncertainty_corr"]) if uq is not None else None,
-                "elapsed_seconds": float(elapsed),
-                "run_dir": str(entry_dir),
-            }
-        )
+            rows.append(
+                {
+                    "label": entry.label,
+                    "generation": entry.generation,
+                    "config_path": str(cfg_path),
+                    "overrides": list(entry.overrides),
+                    "config_sha256": resolved_sha,
+                    "model": metrics["model"],
+                    "invariant_set": metrics["invariant_set"],
+                    "scaling": metrics["scaling"],
+                    "seed": cfg.seed,
+                    "epochs": cfg.training.epochs,
+                    "rmse_frobenius": float(overall["rmse_frobenius"]),
+                    "boussinesq_rmse_frobenius": float(bous.get("rmse_frobenius", float("nan"))),
+                    "rmse_reduction_vs_boussinesq_pct": float(
+                        bous.get("tbnn_frob_rmse_reduction_pct", 0.0)
+                    ),
+                    "rans_sst_rmse_frobenius": (
+                        float(sst["rmse_frobenius"]) if sst is not None else None
+                    ),
+                    "rmse_reduction_vs_sst_pct": (
+                        float(sst["tbnn_frob_rmse_reduction_pct"]) if sst is not None else None
+                    ),
+                    "r2_b22_minus_b33": float(overall["normal_diff_b22_minus_b33"]["r2"]),
+                    "b_opt_lin_rmse": (
+                        float(cond["b_opt_lin_rmse"]) if "b_opt_lin_rmse" in cond else None
+                    ),
+                    "b_perp_rmse": float(cond["b_perp_rmse"]) if "b_perp_rmse" in cond else None,
+                    "pred_explicit_anisotropy_ratio": (
+                        float(cond["pred_explicit_anisotropy_ratio"])
+                        if "pred_explicit_anisotropy_ratio" in cond
+                        else None
+                    ),
+                    "final_unrealizable_rate": float(overall["realizability_violation_rate"]),
+                    "raw_unrealizable_rate": float(
+                        overall.get("raw_realizability_violation_rate", 0.0)
+                    ),
+                    "uq_coverage_68": float(uq["coverage_68pct"]) if uq is not None else None,
+                    "uq_coverage_95": float(uq["coverage_95pct"]) if uq is not None else None,
+                    "uq_calibration_ece": (
+                        float(uq["calibration_ece"]) if uq is not None else None
+                    ),
+                    "uq_error_corr": (
+                        float(uq["error_uncertainty_corr"]) if uq is not None else None
+                    ),
+                    "elapsed_seconds": float(elapsed),
+                    "run_dir": str(entry_dir),
+                }
+            )
 
-    provenance = collect_environment_metadata(seed=effective_seed or 0, device=device)
+    aggregated = _aggregate_multiseed_rows(rows) if multi_seed else None
+    provenance = collect_environment_metadata(seed=seed_schedule[0] or 0, device=device)
     summary: dict[str, Any] = {
         "suite_name": suite.suite_name,
         "description": suite.description,
         "suite_config_path": str(Path(suite_path)),
         "suite_config_sha256": _sha256_file(Path(suite_path)),
+        "seeds": [s for s in seed_schedule if s is not None],
         "provenance": provenance,
         "results": rows,
     }
+    if aggregated is not None:
+        summary["aggregated"] = aggregated
 
     (suite_dir / "suite_summary.json").write_text(
         json.dumps(summary, indent=2), encoding="utf-8"
@@ -204,11 +345,15 @@ def run_benchmark_suite(
             writer.writeheader()
             writer.writerows(rows)
 
-    md_content = (
-        f"# Benchmark Suite: `{suite.suite_name}`\n\n"
-        f"{suite.description}\n\n"
-        f"- **Device:** `{provenance.get('device')}` | **Git Commit:** `{provenance.get('git_commit')}`\n\n"
-        + _format_markdown_table(rows)
-    )
-    (suite_dir / "suite_summary.md").write_text(md_content, encoding="utf-8")
+    md_parts = [
+        f"# Benchmark Suite: `{suite.suite_name}`\n\n",
+        f"{suite.description}\n\n",
+        f"- **Device:** `{provenance.get('device')}` | **Git Commit:** `{provenance.get('git_commit')}`\n\n",
+    ]
+    if aggregated is not None:
+        md_parts.append("## Multi-Seed Summary (mean ± std)\n\n")
+        md_parts.append(_format_aggregated_markdown_table(aggregated))
+        md_parts.append("\n## Individual Seed Runs\n\n")
+    md_parts.append(_format_markdown_table(rows))
+    (suite_dir / "suite_summary.md").write_text("".join(md_parts), encoding="utf-8")
     return summary
