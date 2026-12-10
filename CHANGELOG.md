@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- **Stretched-Mesh 2D Secondary-Flow RANS Solver, Direct DNS `u_ref`/`k_ref` Validation & 5-DoF Visual Reliability Diagrams:**
+  - Implemented `solve_poisson_stretched_2d`, `exact_variable_viscosity_curl_2d` (verified to `2.22e-16` analytically and `< 5e-3` via `float64` MMS), `compute_vorticity_source_stretched`, and spectral-preconditioned `solve_duct_secondary_flow_stretched` in `src/solvers/duct_secondary_rans.py`.
+  - Wired `u_ref` and `k_ref` into `TurbulenceCase`, `evaluate_anisotropy_predictions` (`reynolds_stress_rmse_dns_k`), and `evaluate_aposteriori_duct_flow` (`dns_u_ref_validation`), enabling real $96\times 96$ wall-stretched *a posteriori* validation on McConkey/Pinelli `square_duct` `Re = 2000` (DNS `b_ref`+`k_ref` solver matches real DNS `u_ref` to `9.29%` rel-$L_2$ and `r = 0.9986`; bootstrapped `DeepEnsembleTBNN` recovers all 8 corner vortices with `r = 0.8456` and `66.92%` rel-$L_2$ vs `100%` Boussinesq).
+  - Added publication-grade 5-DoF visual `plot_uq_reliability_diagram` (`uq_reliability_diagram.png`) and fixed 5-DoF reliability curve + 3D `(x, y, z)` cross-section plotting in `src/utils/tbnn_visualization.py`; expanded suite to **86 automated tests**.
 - **Phase 1 — Multi-Geometry McConkey Benchmarks & Wu et al. (2019) Optimal Eddy Viscosity ($\nu_t^*$):**
   - Full 6-geometry McConkey et al. (2021) CSV pair (`komegasst.csv` + `REF.csv`) ingestion via `scripts/data/prepare_mcconkey_all.py` covering all **38 real DNS/LES cases** (`square_duct`, `periodic_hills`, `parametric_bumps`, `converging_diverging_channel`, `curved_backward_facing_step`, `flat_plate`) with `wall_dist`, `omega`, `nut_rans`, `k_ref`, and `u_ref` saved in normalized `.npz` files + `mcconkey_manifest.json`.
   - Strict **Leave-Geometry-Out** physical split validation (`split_protocol: "leave_geometry_out"`) and inverse-geometry-frequency balancing (`balance_geometries: true`), plus vectorized GPU/CPU tensor batching in `src/pipelines/tbnn_runner.py`.

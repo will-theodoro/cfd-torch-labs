@@ -801,4 +801,144 @@ def test_audit_v2_benchmark_suite_multiseed_aggregation(tmp_path: Path) -> None:
     assert "Multi-Seed Summary (mean ± std)" in md_text
 
 
+def test_audit_v2_stretched_poisson_and_exact_variable_nu_curl_mms_float64() -> None:
+    """Verify stretched-grid FV Poisson solver & exact variable-nu_eff curl in float64 via MMS."""
+    from src.solvers.duct_secondary_rans import (
+        exact_variable_viscosity_curl_2d,
+        solve_poisson_stretched_2d,
+    )
+
+    # Cosine-stretched grid in [-0.5, 0.5] (wall clustering ~8x stretch ratio)
+    n = 48
+    theta = torch.linspace(0.0, math.pi, n, dtype=torch.float64)
+    y = -0.5 * torch.cos(theta)
+    z = -0.5 * torch.cos(theta)
+    yy, zz = torch.meshgrid(y, z, indexing="ij")
+
+    # 1. Stretched Poisson MMS: psi = sin(pi*(y+0.5))*sin(pi*(z+0.5))
+    psi_exact = torch.sin(math.pi * (yy + 0.5)) * torch.sin(math.pi * (zz + 0.5))
+    rhs_int = -2.0 * (math.pi**2) * psi_exact[1:-1, 1:-1]
+    psi_num = solve_poisson_stretched_2d(rhs_int, y, z)
+    rel_err = float(
+        torch.linalg.norm(psi_num - psi_exact[1:-1, 1:-1])
+        / torch.linalg.norm(psi_exact[1:-1, 1:-1])
+    )
+    assert rel_err < 1.5e-3
+
+    # 2. Exact variable-nu_eff curl identity verified against exact analytical autograd curl
+    y_req = yy.clone().detach().requires_grad_(True)
+    z_req = zz.clone().detach().requires_grad_(True)
+
+    def _grad(f: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+        return torch.autograd.grad(f.sum(), x, create_graph=True)[0]
+
+    psi_a = torch.sin(math.pi * (y_req + 0.5)) * torch.sin(math.pi * (z_req + 0.5))
+    nu_a = 0.04 + 0.015 * torch.cos(math.pi * y_req) * torch.cos(math.pi * z_req)
+    v_a = _grad(psi_a, z_req)
+    w_a = -_grad(psi_a, y_req)
+    om_a = _grad(w_a, y_req) - _grad(v_a, z_req)
+    tyy = 2.0 * nu_a * _grad(v_a, y_req)
+    tzz = 2.0 * nu_a * _grad(w_a, z_req)
+    tyz = nu_a * (_grad(v_a, z_req) + _grad(w_a, y_req))
+    fy = _grad(tyy, y_req) + _grad(tyz, z_req)
+    fz = _grad(tyz, y_req) + _grad(tzz, z_req)
+    curl_exact = (_grad(fz, y_req) - _grad(fy, z_req)).detach()[1:-1, 1:-1]
+
+    curl_num = exact_variable_viscosity_curl_2d(
+        nu_a.detach(), om_a.detach(), v_a.detach(), w_a.detach(), y, z
+    )
+    # Exclude 1-cell border adjacent to one-sided boundary stencils for clean interior comparison
+    sl = (slice(2, -2), slice(2, -2))
+    curl_err = float(
+        torch.linalg.norm(curl_num[sl] - curl_exact[sl]) / torch.linalg.norm(curl_exact[sl])
+    )
+    assert curl_err < 5e-3
+
+
+def test_audit_v2_stretched_dns_u_ref_k_ref_and_reliability_plot(tmp_path: Path) -> None:
+    """Verify stretched a posteriori DNS u_ref/k_ref metrics & 5-DoF reliability diagram PNG."""
+    from src.benchmarks.duct_anisotropy import evaluate_anisotropy_predictions
+    from src.solvers.duct_secondary_rans import evaluate_aposteriori_duct_flow
+    from src.utils.tbnn_visualization import (
+        plot_aposteriori_secondary_flow,
+        plot_uq_reliability_diagram,
+    )
+
+    ny = nz = 16
+    theta = np.linspace(0.0, np.pi, ny)
+    y_axis = -0.5 * np.cos(theta)
+    z_axis = -0.5 * np.cos(theta)
+    yy, zz = np.meshgrid(y_axis, z_axis, indexing="ij")
+    coords3 = np.stack([np.zeros_like(yy), yy, zz], axis=-1).reshape(-1, 3)
+
+    b_ref_grid = np.zeros((ny, nz, 3, 3), dtype=np.float64)
+    # Smooth quadrupole normal-stress difference driving 8 corner vortices
+    nd = 0.08 * np.sin(2.0 * np.pi * yy) * np.sin(2.0 * np.pi * zz)
+    b_ref_grid[:, :, 1, 1] = 0.5 * nd
+    b_ref_grid[:, :, 2, 2] = -0.5 * nd
+    k_grid = np.full((ny, nz), 0.002, dtype=np.float64)
+    k_ref_grid = np.full((ny, nz), 0.0025, dtype=np.float64)
+    eps_grid = np.full((ny, nz), 0.001, dtype=np.float64)
+    b_bous_grid = np.zeros_like(b_ref_grid)
+
+    # Consistent k_ref stress metric
+    aniso_rep = evaluate_anisotropy_predictions(
+        b_pred=torch.tensor(b_ref_grid.reshape(-1, 3, 3)),
+        b_ref=torch.tensor(b_ref_grid.reshape(-1, 3, 3)),
+        b_boussinesq=torch.tensor(b_bous_grid.reshape(-1, 3, 3)),
+        k=torch.tensor(k_grid.ravel()),
+        k_ref=torch.tensor(k_ref_grid.ravel()),
+        coords=coords3,
+        grid_shape=(ny, nz),
+    )
+    assert "reynolds_stress_rmse_dns_k" in aniso_rep
+    assert aniso_rep["reynolds_stress_rmse_dns_k"] > 0.0  # k_ref != k_rans detected!
+    assert "secondary_vorticity_source" in aniso_rep
+
+    # Run stretched solver with synthetic DNS u_ref target
+    ap_metrics, ap_sols = evaluate_aposteriori_duct_flow(
+        b_pred_grid=b_ref_grid,
+        b_ref_grid=b_ref_grid,
+        b_boussinesq_grid=b_bous_grid,
+        k_grid=k_ref_grid,
+        eps_grid=eps_grid,
+        dy=float(np.mean(np.diff(y_axis))),
+        dz=float(np.mean(np.diff(z_axis))),
+        nu=5e-4,
+        max_iter=400,
+        y_coords=y_axis,
+        z_coords=z_axis,
+        k_ref_grid=k_ref_grid,
+        dns_v_grid=np.sin(2.0 * np.pi * yy) * np.sin(2.0 * np.pi * zz) * 1e-3,
+        dns_w_grid=-np.sin(2.0 * np.pi * yy) * np.sin(2.0 * np.pi * zz) * 1e-3,
+    )
+    assert ap_metrics["coupling_mode"] == "stretched_exact_var_nu_curl"
+    assert "dns_u_ref_validation" in ap_metrics
+    assert ap_metrics["dns_u_ref_validation"]["boussinesq_vs_dns_speed_rel_l2"] == pytest.approx(
+        1.0, abs=1e-12
+    )
+    assert ap_metrics["tbnn_speed_rel_l2"] < 1e-12
+
+    # Verify visual plots write cleanly on stretched 3D coords + reliability diagram
+    rel_png = tmp_path / "uq_reliability_diagram.png"
+    plot_uq_reliability_diagram(
+        {"nominal": [0.5, 0.68, 0.8, 0.9, 0.95], "empirical": [0.51, 0.68, 0.78, 0.86, 0.90]},
+        calibration_ece=0.024,
+        save_path=rel_png,
+    )
+    assert rel_png.exists() and rel_png.stat().st_size > 1000
+
+    ap_png = tmp_path / "aposteriori_stretched.png"
+    plot_aposteriori_secondary_flow(
+        coords=coords3,
+        grid_shape=(ny, nz),
+        solutions=ap_sols,
+        save_path=ap_png,
+        dns_v_mean=ap_sols["ref"].v_mean,
+        dns_w_mean=ap_sols["ref"].w_mean,
+    )
+    assert ap_png.exists() and ap_png.stat().st_size > 1000
+
+
+
 

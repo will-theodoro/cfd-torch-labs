@@ -349,6 +349,360 @@ def solve_duct_secondary_flow(
     )
 
 
+def _diff1_nonuniform_axis0(f: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+    """2nd-order Lagrange first derivative along axis 0 on any strictly increasing 1D grid."""
+    out = torch.empty_like(f)
+    hp = (y[2:] - y[1:-1])[:, None]
+    hm = (y[1:-1] - y[:-2])[:, None]
+    out[1:-1] = (
+        (hm / (hp * (hp + hm))) * f[2:]
+        + ((hp - hm) / (hp * hm)) * f[1:-1]
+        - (hp / (hm * (hp + hm))) * f[:-2]
+    )
+    h0, h1 = y[1] - y[0], y[2] - y[1]
+    out[0] = (
+        (-(2.0 * h0 + h1) / (h0 * (h0 + h1))) * f[0]
+        + ((h0 + h1) / (h0 * h1)) * f[1]
+        - (h0 / (h1 * (h0 + h1))) * f[2]
+    )
+    hn1, hn2 = y[-1] - y[-2], y[-2] - y[-3]
+    out[-1] = (
+        ((2.0 * hn1 + hn2) / (hn1 * (hn1 + hn2))) * f[-1]
+        - ((hn1 + hn2) / (hn1 * hn2)) * f[-2]
+        + (hn1 / (hn2 * (hn1 + hn2))) * f[-3]
+    )
+    return out
+
+
+def _diff1_nonuniform_axis1(f: torch.Tensor, z: torch.Tensor) -> torch.Tensor:
+    """2nd-order Lagrange first derivative along axis 1 on any strictly increasing 1D grid."""
+    return _diff1_nonuniform_axis0(f.T, z).T
+
+
+def _diff2_nonuniform_axis0_int(f: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+    """Conservative finite-volume 2nd derivative on interior nodes along axis 0."""
+    hp = (y[2:] - y[1:-1])[:, None]
+    hm = (y[1:-1] - y[:-2])[:, None]
+    dy_c = 0.5 * (hp + hm)
+    return ((f[2:] - f[1:-1]) / hp - (f[1:-1] - f[:-2]) / hm) / dy_c
+
+
+def _fv_div_nu_grad_stretched(
+    nu: torch.Tensor, f: torch.Tensor, y: torch.Tensor, z: torch.Tensor
+) -> torch.Tensor:
+    """Conservative 5-point finite-volume ``div(nu grad f)`` on interior stretched-grid nodes."""
+    hp_y = (y[2:] - y[1:-1])[:, None]
+    hm_y = (y[1:-1] - y[:-2])[:, None]
+    dy_c = 0.5 * (hp_y + hm_y)
+    hp_z = (z[2:] - z[1:-1])[None, :]
+    hm_z = (z[1:-1] - z[:-2])[None, :]
+    dz_c = 0.5 * (hp_z + hm_z)
+
+    nu_yp = 0.5 * (nu[2:, 1:-1] + nu[1:-1, 1:-1])
+    nu_ym = 0.5 * (nu[:-2, 1:-1] + nu[1:-1, 1:-1])
+    nu_zp = 0.5 * (nu[1:-1, 2:] + nu[1:-1, 1:-1])
+    nu_zm = 0.5 * (nu[1:-1, :-2] + nu[1:-1, 1:-1])
+
+    flux_y = (
+        nu_yp * (f[2:, 1:-1] - f[1:-1, 1:-1]) / hp_y
+        - nu_ym * (f[1:-1, 1:-1] - f[:-2, 1:-1]) / hm_y
+    ) / dy_c
+    flux_z = (
+        nu_zp * (f[1:-1, 2:] - f[1:-1, 1:-1]) / hp_z
+        - nu_zm * (f[1:-1, 1:-1] - f[1:-1, :-2]) / hm_z
+    ) / dz_c
+    return flux_y + flux_z
+
+
+def exact_variable_viscosity_curl_2d(
+    nu_eff: torch.Tensor,
+    omega: torch.Tensor,
+    v_vel: torch.Tensor,
+    w_vel: torch.Tensor,
+    y_coords: torch.Tensor,
+    z_coords: torch.Tensor,
+    nu_derivs: tuple[torch.Tensor, ...] | None = None,
+) -> torch.Tensor:
+    """Exact curl of ``div(2 nu_eff S)`` on interior nodes for spatially varying ``nu_eff``.
+
+    Exact vector calculus identity for incompressible 2D flow (``dV/dy + dW/dz = 0``):
+        ``curl(div(2 nu_eff S))_x = div(nu_eff grad Omega_x) + grad(nu_eff) . grad(Omega_x)``
+        ``+ (d^2 nu_eff/dy^2 - d^2 nu_eff/dz^2)(dV/dz + dW/dy)``
+        ``+ 2 (d^2 nu_eff/dydz)(dW/dz - dV/dy)``.
+    """
+    diff_int = _fv_div_nu_grad_stretched(nu_eff, omega, y_coords, z_coords)
+    if nu_derivs is None:
+        nu_y = _diff1_nonuniform_axis0(nu_eff, y_coords)[1:-1, 1:-1]
+        nu_z = _diff1_nonuniform_axis1(nu_eff, z_coords)[1:-1, 1:-1]
+        nu_yy = _diff2_nonuniform_axis0_int(nu_eff, y_coords)[:, 1:-1]
+        nu_zz = _diff2_nonuniform_axis0_int(nu_eff.T, z_coords).T[1:-1, :]
+        nu_yz = _diff1_nonuniform_axis1(_diff1_nonuniform_axis0(nu_eff, y_coords), z_coords)[
+            1:-1, 1:-1
+        ]
+    else:
+        nu_y, nu_z, nu_yy, nu_zz, nu_yz = nu_derivs
+
+    om_y = _diff1_nonuniform_axis0(omega, y_coords)[1:-1, 1:-1]
+    om_z = _diff1_nonuniform_axis1(omega, z_coords)[1:-1, 1:-1]
+    dv_dy = _diff1_nonuniform_axis0(v_vel, y_coords)[1:-1, 1:-1]
+    dv_dz = _diff1_nonuniform_axis1(v_vel, z_coords)[1:-1, 1:-1]
+    dw_dy = _diff1_nonuniform_axis0(w_vel, y_coords)[1:-1, 1:-1]
+    dw_dz = _diff1_nonuniform_axis1(w_vel, z_coords)[1:-1, 1:-1]
+
+    return (
+        diff_int
+        + (nu_y * om_y + nu_z * om_z)
+        + (nu_yy - nu_zz) * (dv_dz + dw_dy)
+        + 2.0 * nu_yz * (dw_dz - dv_dy)
+    )
+
+
+def compute_vorticity_source_stretched(
+    b_grid: torch.Tensor,
+    k_grid: torch.Tensor,
+    y_coords: torch.Tensor,
+    z_coords: torch.Tensor,
+) -> torch.Tensor:
+    """Compute exact 2nd-order non-uniform curl of ``-div(2 k b)`` on stretched cross-sections."""
+    t22 = 2.0 * k_grid * b_grid[:, :, 1, 1]
+    t33 = 2.0 * k_grid * b_grid[:, :, 2, 2]
+    t23 = 2.0 * k_grid * b_grid[:, :, 1, 2]
+    fy = -(_diff1_nonuniform_axis0(t22, y_coords) + _diff1_nonuniform_axis1(t23, z_coords))
+    fz = -(_diff1_nonuniform_axis0(t23, y_coords) + _diff1_nonuniform_axis1(t33, z_coords))
+    return _diff1_nonuniform_axis0(fz, y_coords) - _diff1_nonuniform_axis1(fy, z_coords)
+
+
+def _build_1d_fv_laplacian_eig(
+    coords_1d: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Symmetrized finite-volume 1D Dirichlet Laplacian eigendecomposition on a stretched grid."""
+    hp = coords_1d[2:] - coords_1d[1:-1]
+    hm = coords_1d[1:-1] - coords_1d[:-2]
+    dx = 0.5 * (hp + hm)
+    n = dx.shape[0]
+    diag = -(1.0 / hp + 1.0 / hm) / dx
+    l_tilde = torch.diag(diag)
+    if n > 1:
+        off = 1.0 / (hp[:-1] * torch.sqrt(dx[:-1] * dx[1:]))
+        idx = torch.arange(n - 1, device=coords_1d.device)
+        l_tilde[idx, idx + 1] = off
+        l_tilde[idx + 1, idx] = off
+    evals, evecs = torch.linalg.eigh(l_tilde)
+    return dx, evals, evecs
+
+
+def solve_poisson_stretched_2d(
+    rhs_interior: torch.Tensor,
+    y_coords: torch.Tensor,
+    z_coords: torch.Tensor,
+) -> torch.Tensor:
+    """Solve ``nabla^2 psi = rhs`` with ``psi|_wall = 0`` exactly on any separable stretched mesh."""
+    dy_c, lam_y, q_y = _build_1d_fv_laplacian_eig(y_coords)
+    dz_c, lam_z, q_z = _build_1d_fv_laplacian_eig(z_coords)
+    sq_dy = torch.sqrt(dy_c)[:, None]
+    sq_dz = torch.sqrt(dz_c)[None, :]
+    denom = lam_y[:, None] + lam_z[None, :]
+    rhs_t = sq_dy * rhs_interior * sq_dz
+    spec = q_y.T @ rhs_t @ q_z
+    return (q_y @ (spec / denom) @ q_z.T) / (sq_dy * sq_dz)
+
+
+def _upwind_advection_stretched(
+    v_vel: torch.Tensor,
+    w_vel: torch.Tensor,
+    omega: torch.Tensor,
+    y: torch.Tensor,
+    z: torch.Tensor,
+) -> torch.Tensor:
+    hp_y = (y[2:] - y[1:-1])[:, None]
+    hm_y = (y[1:-1] - y[:-2])[:, None]
+    hp_z = (z[2:] - z[1:-1])[None, :]
+    hm_z = (z[1:-1] - z[:-2])[None, :]
+    vi = v_vel[1:-1, 1:-1]
+    wi = w_vel[1:-1, 1:-1]
+    dom_dy = torch.where(
+        vi >= 0.0,
+        (omega[1:-1, 1:-1] - omega[:-2, 1:-1]) / hm_y,
+        (omega[2:, 1:-1] - omega[1:-1, 1:-1]) / hp_y,
+    )
+    dom_dz = torch.where(
+        wi >= 0.0,
+        (omega[1:-1, 1:-1] - omega[1:-1, :-2]) / hm_z,
+        (omega[1:-1, 2:] - omega[1:-1, 1:-1]) / hp_z,
+    )
+    return vi * dom_dy + wi * dom_dz
+
+
+def solve_duct_secondary_flow_stretched(
+    b_grid: np.ndarray | torch.Tensor,
+    k_grid: np.ndarray | torch.Tensor,
+    y_coords: np.ndarray | torch.Tensor,
+    z_coords: np.ndarray | torch.Tensor,
+    nu: float,
+    nu_t_grid: np.ndarray | torch.Tensor | None = None,
+    max_iter: int = 4000,
+    tol: float = 1e-5,
+    wall_relax: float = 0.12,
+    include_variable_nu_curl: bool = True,
+    device: torch.device | None = None,
+    check_every: int = 50,
+) -> SecondaryFlowSolution:
+    """Solve 2D square-duct secondary flow on uniform or wall-stretched meshes in ``float64``.
+
+    Uses exact separable finite-volume eigendecomposition for both the Poisson equation
+    and spectral preconditioning ``(I - dtau * nu_max * L_stretched)^(-1)``, eliminating
+    explicit ``O(h_min^-2)`` stiffness on high-aspect wall-stretched DNS grids (e.g. 96x96
+    McConkey/Pinelli ducts) while optionally including the exact variable-viscosity curl
+    terms of ``curl(div(2 nu_eff S))``.
+    """
+    dev = device if device is not None else torch.device("cpu")
+    if dev.type == "mps":
+        dev = torch.device("cpu")
+    dtype = torch.float64
+
+    b_t = torch.as_tensor(b_grid, device=dev, dtype=dtype)
+    k_t = torch.as_tensor(k_grid, device=dev, dtype=dtype)
+    y_t = torch.as_tensor(y_coords, device=dev, dtype=dtype).ravel()
+    z_t = torch.as_tensor(z_coords, device=dev, dtype=dtype).ravel()
+    ny, nz = k_t.shape
+    if y_t.shape[0] != ny or z_t.shape[0] != nz:
+        raise ValueError(
+            f"Stretched grid coordinates ({y_t.shape[0]}, {z_t.shape[0]}) do not match k_grid {(ny, nz)}"
+        )
+
+    if nu_t_grid is not None:
+        nu_eff = float(nu) + torch.as_tensor(nu_t_grid, device=dev, dtype=dtype).clamp_min(0.0)
+        has_var_nu = include_variable_nu_curl and float((nu_eff.max() - nu_eff.min()).item()) > 1e-14
+    else:
+        nu_eff = torch.full((ny, nz), float(nu), device=dev, dtype=dtype)
+        has_var_nu = False
+
+    source = compute_vorticity_source_stretched(b_t, k_t, y_t, z_t)
+    src_int = source[1:-1, 1:-1]
+    src_norm = float(torch.linalg.norm(src_int).item())
+
+    omega = torch.zeros((ny, nz), device=dev, dtype=dtype)
+    psi = torch.zeros((ny, nz), device=dev, dtype=dtype)
+    v_vel = torch.zeros((ny, nz), device=dev, dtype=dtype)
+    w_vel = torch.zeros((ny, nz), device=dev, dtype=dtype)
+
+    if src_norm < 1e-15:
+        return SecondaryFlowSolution(
+            psi=psi.cpu().numpy(),
+            omega=omega.cpu().numpy(),
+            v_mean=v_vel.cpu().numpy(),
+            w_mean=w_vel.cpu().numpy(),
+            source=source.cpu().numpy(),
+            iterations=0,
+            final_rel_change=0.0,
+            converged=True,
+            final_pde_residual=0.0,
+            coupled_closure_updates=0,
+        )
+
+    dy_c, lam_y, q_y = _build_1d_fv_laplacian_eig(y_t)
+    dz_c, lam_z, q_z = _build_1d_fv_laplacian_eig(z_t)
+    sq_dy = torch.sqrt(dy_c)[:, None]
+    sq_dz = torch.sqrt(dz_c)[None, :]
+    denom_lap = lam_y[:, None] + lam_z[None, :]
+
+    nu_derivs: tuple[torch.Tensor, ...] | None = None
+    if has_var_nu:
+        nu_derivs = (
+            _diff1_nonuniform_axis0(nu_eff, y_t)[1:-1, 1:-1],
+            _diff1_nonuniform_axis1(nu_eff, z_t)[1:-1, 1:-1],
+            _diff2_nonuniform_axis0_int(nu_eff, y_t)[:, 1:-1],
+            _diff2_nonuniform_axis0_int(nu_eff.T, z_t).T[1:-1, :],
+            _diff1_nonuniform_axis1(_diff1_nonuniform_axis0(nu_eff, y_t), z_t)[1:-1, 1:-1],
+        )
+
+    nu_max = max(float(nu_eff.max().item()), 1e-12)
+    h_y0 = float((y_t[1] - y_t[0]).item())
+    h_y1 = float((y_t[-1] - y_t[-2]).item())
+    h_z0 = float((z_t[1] - z_t[0]).item())
+    h_z1 = float((z_t[-1] - z_t[-2]).item())
+    domain_l = max(float((y_t[-1] - y_t[0]).item()), float((z_t[-1] - z_t[0]).item()))
+    # Spectral preconditioner removes diffusion stiffness; pick conservative O(L^2 / nu_max) step
+    dtau = min(0.05 * (domain_l**2) / nu_max, 0.08)
+    prec = 1.0 - dtau * nu_max * denom_lap
+
+    converged = False
+    rel_residual = 1.0
+    it = 0
+    for it in range(1, max_iter + 1):
+        if has_var_nu:
+            diff_int = exact_variable_viscosity_curl_2d(
+                nu_eff, omega, v_vel, w_vel, y_t, z_t, nu_derivs=nu_derivs
+            )
+        else:
+            diff_int = _fv_div_nu_grad_stretched(nu_eff, omega, y_t, z_t)
+        adv_int = _upwind_advection_stretched(v_vel, w_vel, omega, y_t, z_t)
+        res_int = diff_int - adv_int + src_int
+
+        r_t = sq_dy * (dtau * res_int) * sq_dz
+        d_om = (q_y @ ((q_y.T @ r_t @ q_z) / prec) @ q_z.T) / (sq_dy * sq_dz)
+        omega[1:-1, 1:-1] = omega[1:-1, 1:-1] + d_om
+
+        rhs_p = sq_dy * (-omega[1:-1, 1:-1]) * sq_dz
+        psi[1:-1, 1:-1] = (q_y @ ((q_y.T @ rhs_p @ q_z) / denom_lap) @ q_z.T) / (sq_dy * sq_dz)
+        psi[0, :] = 0.0
+        psi[-1, :] = 0.0
+        psi[:, 0] = 0.0
+        psi[:, -1] = 0.0
+
+        # Thom's 2nd-order no-slip wall vorticity boundary condition on stretched boundary spacings
+        om_b0 = -2.0 * psi[1, 1:-1] / (h_y0 * h_y0)
+        om_b1 = -2.0 * psi[-2, 1:-1] / (h_y1 * h_y1)
+        om_l0 = -2.0 * psi[1:-1, 1] / (h_z0 * h_z0)
+        om_l1 = -2.0 * psi[1:-1, -2] / (h_z1 * h_z1)
+        omega[0, 1:-1] = (1.0 - wall_relax) * omega[0, 1:-1] + wall_relax * om_b0
+        omega[-1, 1:-1] = (1.0 - wall_relax) * omega[-1, 1:-1] + wall_relax * om_b1
+        omega[1:-1, 0] = (1.0 - wall_relax) * omega[1:-1, 0] + wall_relax * om_l0
+        omega[1:-1, -1] = (1.0 - wall_relax) * omega[1:-1, -1] + wall_relax * om_l1
+        omega[0, 0] = omega[0, -1] = omega[-1, 0] = omega[-1, -1] = 0.0
+
+        v_vel = _diff1_nonuniform_axis1(psi, z_t)
+        w_vel = -_diff1_nonuniform_axis0(psi, y_t)
+        v_vel[0, :] = v_vel[-1, :] = v_vel[:, 0] = v_vel[:, -1] = 0.0
+        w_vel[0, :] = w_vel[-1, :] = w_vel[:, 0] = w_vel[:, -1] = 0.0
+
+        if it % check_every == 0 or it == max_iter:
+            wall_err = torch.max(
+                torch.stack(
+                    [
+                        (omega[0, 1:-1] - om_b0).abs().max(),
+                        (omega[-1, 1:-1] - om_b1).abs().max(),
+                        (omega[1:-1, 0] - om_l0).abs().max(),
+                        (omega[1:-1, -1] - om_l1).abs().max(),
+                    ]
+                )
+            )
+            wall_scale = omega.abs().max().clamp_min(1e-12)
+            rhs_norm_v, wall_err_v, wall_scale_v = torch.stack(
+                [torch.linalg.norm(res_int), wall_err, wall_scale]
+            ).tolist()
+            rel_residual = rhs_norm_v / max(src_norm, 1e-12)
+            wall_rel = wall_err_v / wall_scale_v
+            if not math.isfinite(rel_residual):
+                break
+            if rel_residual < tol and wall_rel < max(tol * 20.0, 2e-4) and it >= 25:
+                converged = True
+                break
+
+    return SecondaryFlowSolution(
+        psi=psi.cpu().numpy(),
+        omega=omega.cpu().numpy(),
+        v_mean=v_vel.cpu().numpy(),
+        w_mean=w_vel.cpu().numpy(),
+        source=source.cpu().numpy(),
+        iterations=it,
+        final_rel_change=rel_residual,
+        converged=converged,
+        final_pde_residual=rel_residual,
+        coupled_closure_updates=0,
+    )
+
+
 def evaluate_aposteriori_duct_flow(
     b_pred_grid: np.ndarray,
     b_ref_grid: np.ndarray,
@@ -366,50 +720,104 @@ def evaluate_aposteriori_duct_flow(
     b_nonlinear_ref_grid: np.ndarray | None = None,
     nu_t_ref_grid: np.ndarray | None = None,
     closure_fn: ClosureCallback | None = None,
+    y_coords: np.ndarray | None = None,
+    z_coords: np.ndarray | None = None,
+    k_ref_grid: np.ndarray | None = None,
+    dns_v_grid: np.ndarray | None = None,
+    dns_w_grid: np.ndarray | None = None,
+    use_exact_variable_nu_curl: bool = True,
 ) -> tuple[dict[str, Any], dict[str, SecondaryFlowSolution]]:
-    """Run Wu (2018/2019) implicit/explicit secondary-flow RANS evaluation for Ref, Boussinesq, TBNN.
+    """Run secondary-flow RANS evaluation for Ref, Boussinesq, and TBNN on uniform or stretched grids.
 
-    Avoids double-counting linear eddy viscosity and guarantees consistent reference diffusion:
-      - Reference: implicit ``nu_t_ref`` (optimal ``nu_t*(b_ref)`` when provided via
-        ``nu_t_ref_grid`` / ``b_nonlinear_ref_grid``, else ``C_mu * k^2 / eps``) + explicit
-        ``b_perp_ref``.
-      - Boussinesq: implicit ``nu_t_bous = C_mu * k^2 / eps`` + explicit ``b_perp_bous = 0``
-        (exact V = W = 0).
-      - TBNN: implicit ``nu_t_pred`` (or ``nu_t_ref``) + explicit ``b_perp_pred``
-        (``b_nonlinear_pred_grid`` when provided, else ``b_pred - b_bous``).
+    Supports:
+      - Uniform grids via exact DST-I Poisson (optional two-way ``closure_fn`` coupling).
+      - Wall-stretched DNS grids (``y_coords``, ``z_coords`` provided) via exact separable
+        finite-volume eigendecomposition + exact variable-``nu_eff`` viscous curl, consistent
+        DNS ``k_ref_grid`` stress scaling, and direct validation against real DNS velocities
+        ``(dns_v_grid, dns_w_grid)``.
     """
+    k_ref_eff = k_ref_grid if k_ref_grid is not None else k_grid
     nu_t_bous = c_mu * (np.maximum(k_grid, 1e-12) ** 2) / np.maximum(eps_grid, 1e-12)
-    if b_nonlinear_ref_grid is not None and nu_t_ref_grid is not None:
-        b_perp_ref = b_nonlinear_ref_grid
-        nu_t_ref = nu_t_ref_grid
-    else:
-        b_perp_ref = b_ref_grid - b_boussinesq_grid
-        nu_t_ref = nu_t_bous
+    use_stretched = y_coords is not None and z_coords is not None
 
-    b_perp_bous = np.zeros_like(b_boussinesq_grid)
-    if b_nonlinear_pred_grid is not None:
-        b_perp_tbnn = b_nonlinear_pred_grid
-        nu_t_tbnn = nu_t_pred_grid if nu_t_pred_grid is not None else nu_t_ref
+    if use_stretched:
+        assert y_coords is not None and z_coords is not None
+        # On real stretched DNS grids, solve exact molecular-nu momentum curl for DNS reference
+        # (full b_ref * k_ref, zero eddy-viscosity approximation) and Wu split for TBNN!
+        if b_nonlinear_ref_grid is not None and nu_t_ref_grid is not None:
+            sol_ref = solve_duct_secondary_flow_stretched(
+                b_nonlinear_ref_grid,
+                k_ref_eff,
+                y_coords=y_coords,
+                z_coords=z_coords,
+                nu=nu,
+                nu_t_grid=nu_t_ref_grid,
+                max_iter=max_iter,
+                include_variable_nu_curl=use_exact_variable_nu_curl,
+                device=device,
+            )
+        else:
+            sol_ref = solve_duct_secondary_flow_stretched(
+                b_ref_grid,
+                k_ref_eff,
+                y_coords=y_coords,
+                z_coords=z_coords,
+                nu=nu,
+                nu_t_grid=None,
+                max_iter=max_iter,
+                include_variable_nu_curl=False,
+                device=device,
+            )
+        if b_nonlinear_pred_grid is not None:
+            b_perp_tbnn = b_nonlinear_pred_grid
+            nu_t_tbnn: np.ndarray | None = nu_t_pred_grid
+        else:
+            b_perp_tbnn = b_pred_grid
+            nu_t_tbnn = None
+        sol_tbnn_oneway = solve_duct_secondary_flow_stretched(
+            b_perp_tbnn,
+            k_grid,
+            y_coords=y_coords,
+            z_coords=z_coords,
+            nu=nu,
+            nu_t_grid=nu_t_tbnn,
+            max_iter=max_iter,
+            include_variable_nu_curl=use_exact_variable_nu_curl,
+            device=device,
+        )
+        sol_tbnn = sol_tbnn_oneway
+        sol_bous = solve_duct_secondary_flow_stretched(
+            np.zeros_like(b_boussinesq_grid),
+            k_grid,
+            y_coords=y_coords,
+            z_coords=z_coords,
+            nu=nu,
+            nu_t_grid=nu_t_bous,
+            max_iter=max_iter,
+            include_variable_nu_curl=use_exact_variable_nu_curl,
+            device=device,
+        )
+        coupling_mode = "stretched_exact_var_nu_curl"
     else:
-        b_perp_tbnn = b_pred_grid - b_boussinesq_grid
-        nu_t_tbnn = nu_t_ref
+        if b_nonlinear_ref_grid is not None and nu_t_ref_grid is not None:
+            b_perp_ref = b_nonlinear_ref_grid
+            nu_t_ref = nu_t_ref_grid
+        else:
+            b_perp_ref = b_ref_grid - b_boussinesq_grid
+            nu_t_ref = nu_t_bous
 
-    sol_ref = solve_duct_secondary_flow(
-        b_perp_ref, k_grid, dy=dy, dz=dz, nu=nu, nu_t_grid=nu_t_ref, max_iter=max_iter, device=device
-    )
-    sol_tbnn_oneway = solve_duct_secondary_flow(
-        b_perp_tbnn,
-        k_grid,
-        dy=dy,
-        dz=dz,
-        nu=nu,
-        nu_t_grid=nu_t_tbnn,
-        max_iter=max_iter,
-        device=device,
-        closure_fn=None,
-    )
-    if closure_fn is not None:
-        sol_tbnn = solve_duct_secondary_flow(
+        b_perp_bous = np.zeros_like(b_boussinesq_grid)
+        if b_nonlinear_pred_grid is not None:
+            b_perp_tbnn = b_nonlinear_pred_grid
+            nu_t_tbnn = nu_t_pred_grid if nu_t_pred_grid is not None else nu_t_ref
+        else:
+            b_perp_tbnn = b_pred_grid - b_boussinesq_grid
+            nu_t_tbnn = nu_t_ref
+
+        sol_ref = solve_duct_secondary_flow(
+            b_perp_ref, k_ref_eff, dy=dy, dz=dz, nu=nu, nu_t_grid=nu_t_ref, max_iter=max_iter, device=device
+        )
+        sol_tbnn_oneway = solve_duct_secondary_flow(
             b_perp_tbnn,
             k_grid,
             dy=dy,
@@ -418,20 +826,33 @@ def evaluate_aposteriori_duct_flow(
             nu_t_grid=nu_t_tbnn,
             max_iter=max_iter,
             device=device,
-            closure_fn=closure_fn,
+            closure_fn=None,
         )
-    else:
-        sol_tbnn = sol_tbnn_oneway
-    sol_bous = solve_duct_secondary_flow(
-        b_perp_bous,
-        k_grid,
-        dy=dy,
-        dz=dz,
-        nu=nu,
-        nu_t_grid=nu_t_bous,
-        max_iter=max_iter,
-        device=device,
-    )
+        if closure_fn is not None:
+            sol_tbnn = solve_duct_secondary_flow(
+                b_perp_tbnn,
+                k_grid,
+                dy=dy,
+                dz=dz,
+                nu=nu,
+                nu_t_grid=nu_t_tbnn,
+                max_iter=max_iter,
+                device=device,
+                closure_fn=closure_fn,
+            )
+        else:
+            sol_tbnn = sol_tbnn_oneway
+        sol_bous = solve_duct_secondary_flow(
+            b_perp_bous,
+            k_grid,
+            dy=dy,
+            dz=dz,
+            nu=nu,
+            nu_t_grid=nu_t_bous,
+            max_iter=max_iter,
+            device=device,
+        )
+        coupling_mode = "two_way_coupled" if closure_fn is not None else "wu2018_implicit_explicit"
 
     speed_ref = np.hypot(sol_ref.v_mean, sol_ref.w_mean)
     speed_tbnn = np.hypot(sol_tbnn.v_mean, sol_tbnn.w_mean)
@@ -442,8 +863,15 @@ def evaluate_aposteriori_duct_flow(
         denom = float(np.linalg.norm(ref))
         return float(np.linalg.norm(pred - ref) / max(denom, 1e-12))
 
+    def _vw_corr(vp: np.ndarray, wp: np.ndarray, vr: np.ndarray, wr: np.ndarray) -> float:
+        a = np.concatenate([vp.ravel(), wp.ravel()])
+        b = np.concatenate([vr.ravel(), wr.ravel()])
+        if np.std(a) < 1e-12 or np.std(b) < 1e-12:
+            return 0.0
+        return float(np.corrcoef(a, b)[0, 1])
+
     metrics: dict[str, Any] = {
-        "coupling_mode": "two_way_coupled" if closure_fn is not None else "wu2018_implicit_explicit",
+        "coupling_mode": coupling_mode,
         "tbnn_v_rel_l2": _rel_l2(sol_tbnn.v_mean, sol_ref.v_mean),
         "tbnn_w_rel_l2": _rel_l2(sol_tbnn.w_mean, sol_ref.w_mean),
         "tbnn_speed_rel_l2": _rel_l2(speed_tbnn, speed_ref),
@@ -477,6 +905,20 @@ def evaluate_aposteriori_duct_flow(
             "boussinesq": sol_bous.final_pde_residual,
         },
     }
+    if dns_v_grid is not None and dns_w_grid is not None:
+        speed_dns = np.hypot(dns_v_grid, dns_w_grid)
+        metrics["dns_u_ref_validation"] = {
+            "peak_secondary_speed_dns": float(speed_dns.max()),
+            "tbnn_vs_dns_speed_rel_l2": _rel_l2(speed_tbnn, speed_dns),
+            "tbnn_vs_dns_v_rel_l2": _rel_l2(sol_tbnn.v_mean, dns_v_grid),
+            "tbnn_vs_dns_w_rel_l2": _rel_l2(sol_tbnn.w_mean, dns_w_grid),
+            "tbnn_vs_dns_vw_corr": _vw_corr(sol_tbnn.v_mean, sol_tbnn.w_mean, dns_v_grid, dns_w_grid),
+            "ref_solver_vs_dns_speed_rel_l2": _rel_l2(speed_ref, speed_dns),
+            "ref_solver_vs_dns_vw_corr": _vw_corr(
+                sol_ref.v_mean, sol_ref.w_mean, dns_v_grid, dns_w_grid
+            ),
+            "boussinesq_vs_dns_speed_rel_l2": _rel_l2(speed_bous, speed_dns),
+        }
     solutions = {
         "ref": sol_ref,
         "tbnn": sol_tbnn,

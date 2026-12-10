@@ -77,6 +77,7 @@ from src.utils.tbnn_visualization import (
     plot_duct_normal_anisotropy_section,
     plot_tbnn_history,
     plot_uq_diagnostics,
+    plot_uq_reliability_diagram,
 )
 
 
@@ -468,12 +469,16 @@ def evaluate_tbnn_cases(
         else:
             has_all_rans_sst = False
 
+        k_ref_t = (
+            torch.tensor(case.k_ref, dtype=b_ref.dtype) if case.k_ref is not None else None
+        )
         report = evaluate_anisotropy_predictions(
             b_pred=b_pred_eval,
             b_ref=b_ref,
             b_boussinesq=b_bous,
             b_rans_sst=b_rans_sst,
             k=k,
+            k_ref=k_ref_t,
             coords=case.coords,
             grid_shape=case.grid_shape,
         )
@@ -558,20 +563,98 @@ def evaluate_tbnn_cases(
                 )
 
                 if cfg.training.run_aposteriori_solver:
-                    yy = case.coords[:, 0].reshape(ny, nz)
-                    zz = case.coords[:, 1].reshape(ny, nz)
-                    dy_diffs = np.abs(np.diff(yy[:, 0]))
-                    dz_diffs = np.abs(np.diff(zz[0, :]))
-                    is_uniform = (
+                    if case.coords.shape[1] >= 3:
+                        yy = case.coords[:, 1].reshape(ny, nz)
+                        zz = case.coords[:, 2].reshape(ny, nz)
+                    else:
+                        yy = case.coords[:, 0].reshape(ny, nz)
+                        zz = case.coords[:, 1].reshape(ny, nz)
+                    y_axis = yy[:, 0]
+                    z_axis = zz[0, :]
+                    is_separable = (
+                        float(np.max(np.abs(yy - y_axis[:, None]))) < 1e-6
+                        and float(np.max(np.abs(zz - z_axis[None, :]))) < 1e-6
+                        and bool(np.all(np.diff(y_axis) > 0.0))
+                        and bool(np.all(np.diff(z_axis) > 0.0))
+                    )
+                    dy_diffs = np.abs(np.diff(y_axis))
+                    dz_diffs = np.abs(np.diff(z_axis))
+                    is_uniform = is_separable and (
                         float(dy_diffs.max() / max(float(dy_diffs.min()), 1e-12)) < 1.05
                         and float(dz_diffs.max() / max(float(dz_diffs.min()), 1e-12)) < 1.05
                     )
-                    if not is_uniform:
+                    dns_v_grid = (
+                        case.u_ref[:, 1].reshape(ny, nz)
+                        if (case.u_ref is not None and case.u_ref.shape[1] >= 3)
+                        else None
+                    )
+                    dns_w_grid = (
+                        case.u_ref[:, 2].reshape(ny, nz)
+                        if (case.u_ref is not None and case.u_ref.shape[1] >= 3)
+                        else None
+                    )
+                    k_ref_grid = case.k_ref.reshape(ny, nz) if case.k_ref is not None else None
+
+                    if not is_separable:
                         print(
-                            f"[cfd-torch-labs:tbnn] Skipping uniform-grid 2D DST-I solver for "
-                            f"stretched mesh {case.name} (use cfd-openfoam-tbnn for stretched 3D "
-                            f"a posteriori RANS).",
+                            f"[cfd-torch-labs:tbnn] Skipping 2D duct solver for non-separable "
+                            f"mesh {case.name}.",
                             flush=True,
+                        )
+                    elif not is_uniform:
+                        # Stretched-grid exact spectral-preconditioned 2D RANS solver against real DNS u_ref
+                        dy_w = np.gradient(y_axis)
+                        dz_w = np.gradient(z_axis)
+                        area_w = dy_w[:, None] * dz_w[None, :]
+                        half_h = 0.5 * float(y_axis[-1] - y_axis[0])
+                        if case.nu is not None and case.nu > 0:
+                            nu_val = case.nu
+                        elif case.u_ref is not None:
+                            u_bulk = float(
+                                np.sum(case.u_ref[:, 0].reshape(ny, nz) * area_w)
+                                / max(float(np.sum(area_w)), 1e-12)
+                            )
+                            # Pinelli et al. (2010) / McConkey (2021) Re_b = U_b * h / nu
+                            nu_val = abs(u_bulk) * half_h / max(case.reynolds, 100.0)
+                        elif case.u_mean is not None:
+                            u_bulk = float(
+                                np.sum(case.u_mean[:, 0].reshape(ny, nz) * area_w)
+                                / max(float(np.sum(area_w)), 1e-12)
+                            )
+                            nu_val = abs(u_bulk) * half_h / max(case.reynolds, 100.0)
+                        else:
+                            nu_val = 2.0 / max(case.reynolds, 100.0)
+
+                        ap_metrics, ap_solutions = evaluate_aposteriori_duct_flow(
+                            b_pred_grid=b_pred_eval.numpy().reshape(ny, nz, 3, 3),
+                            b_ref_grid=b_ref.numpy().reshape(ny, nz, 3, 3),
+                            b_boussinesq_grid=b_bous.numpy().reshape(ny, nz, 3, 3),
+                            k_grid=case.k.reshape(ny, nz),
+                            eps_grid=case.epsilon.reshape(ny, nz),
+                            dy=float(np.mean(dy_diffs)),
+                            dz=float(np.mean(dz_diffs)),
+                            nu=nu_val,
+                            c_mu=cfg.model.c_mu,
+                            max_iter=cfg.training.aposteriori_max_iter,
+                            device=device,
+                            y_coords=y_axis,
+                            z_coords=z_axis,
+                            k_ref_grid=k_ref_grid,
+                            dns_v_grid=dns_v_grid,
+                            dns_w_grid=dns_w_grid,
+                        )
+                        report["aposteriori_secondary_flow"] = ap_metrics
+                        plot_aposteriori_secondary_flow(
+                            coords=case.coords,
+                            grid_shape=case.grid_shape,
+                            solutions=ap_solutions,
+                            save_path=fig_dir / f"aposteriori_secondary_flow_{case.name}.png",
+                            title=(
+                                f"A Posteriori Stretched-Mesh Duct Flow — "
+                                f"{case.name} ({cfg.model.name})"
+                            ),
+                            dns_v_mean=dns_v_grid,
+                            dns_w_mean=dns_w_grid,
                         )
                     else:
                         dy = float(np.mean(dy_diffs))
@@ -654,6 +737,9 @@ def evaluate_tbnn_cases(
                             b_nonlinear_ref_grid=b_perp_ref_star.numpy().reshape(ny, nz, 3, 3),
                             nu_t_ref_grid=nu_t_ref_star.numpy().reshape(ny, nz),
                             closure_fn=coupled_closure,
+                            k_ref_grid=k_ref_grid,
+                            dns_v_grid=dns_v_grid,
+                            dns_w_grid=dns_w_grid,
                         )
                         report["aposteriori_secondary_flow"] = ap_metrics
                         plot_aposteriori_secondary_flow(
@@ -665,6 +751,8 @@ def evaluate_tbnn_cases(
                                 f"A Posteriori Square-Duct Secondary Flow — "
                                 f"{case.name} ({cfg.model.name})"
                             ),
+                            dns_v_mean=dns_v_grid,
+                            dns_w_mean=dns_w_grid,
                         )
 
         case_reports[case.name] = report
@@ -724,6 +812,12 @@ def evaluate_tbnn_cases(
             epistemic_std=cat_epi,
             aleatoric_std=cat_alea,
             b_ref=cat_ref,
+        )
+        plot_uq_reliability_diagram(
+            reliability_curve=overall["uq_calibration"]["reliability_curve"],
+            calibration_ece=overall["uq_calibration"]["calibration_ece"],
+            save_path=fig_dir / "uq_reliability_diagram.png",
+            title=f"5-DoF Reliability Diagram ({cfg.model.name}, {cfg.features.invariant_set})",
         )
         save_arrays["total_std"] = cat_tot.numpy()
         save_arrays["epistemic_std"] = cat_epi.numpy()
@@ -1017,6 +1111,18 @@ def train_tbnn(
                     f"Bous={ap['peak_secondary_speed_boussinesq']:.4f}",
                     flush=True,
                 )
+                if "dns_u_ref_validation" in ap:
+                    dns_v = ap["dns_u_ref_validation"]
+                    print(
+                        f"[A Posteriori vs Real DNS u_ref {cname}] "
+                        f"TBNN rel-L2={dns_v['tbnn_vs_dns_speed_rel_l2']:.2%} "
+                        f"(corr={dns_v['tbnn_vs_dns_vw_corr']:.4f}) | "
+                        f"DNS-b_ref solver rel-L2={dns_v['ref_solver_vs_dns_speed_rel_l2']:.2%} "
+                        f"(corr={dns_v['ref_solver_vs_dns_vw_corr']:.4f}) | "
+                        f"Boussinesq={dns_v['boussinesq_vs_dns_speed_rel_l2']:.2%} | "
+                        f"Peak DNS={dns_v['peak_secondary_speed_dns']:.4f}",
+                        flush=True,
+                    )
                 conv_flags = ap.get("solver_converged", {})
                 non_conv = [k for k, ok in conv_flags.items() if not ok]
                 if non_conv:

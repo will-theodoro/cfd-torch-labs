@@ -193,15 +193,15 @@
     <section class="hero-card">
       <img
         src="assets/figures/tbnn_aposteriori_secondary_flow.png"
-        alt="A posteriori square-duct secondary flow comparing DNS, Boussinesq, and Wu (2018) 47-invariant Deep Ensemble TBNN"
+        alt="A posteriori stretched-mesh 96x96 McConkey Re=2000 square-duct secondary flow comparing Real DNS u_ref, DNS-b_ref Driven, Boussinesq, and Wu (2018) 47-invariant Deep Ensemble TBNN"
       >
       <p class="hero-caption">
-        <strong>Real McConkey et al. (2021/2024) DNS/LES benchmarks &amp; synthetic 2D DST-I pipeline verification:</strong>
-        On unseen square-duct DNS (Re = 2000, Leave-Re-Out), the 47-invariant Deep Ensemble TBNN achieves
-        <strong>66.8% Frobenius RMSE reduction</strong> (0.6320 → 0.2097), R²(b<sub>22</sub>−b<sub>33</sub>) = 0.6663, and
-        <strong>93.5%</strong> 5-DoF 95% UQ coverage. On 100% unseen separated <strong>periodic hills</strong> (3-seed Leave-Geometry-Out across 6 flow families),
-        the bootstrapped Deep Ensemble TBNN achieves <strong>28.1% ± 0.6% RMSE reduction</strong> vs Boussinesq
-        (<strong>27.7% ± 0.6%</strong> vs real k-ω SST ν<sub>t</sub>, 0.2756 → 0.1993 ± 0.0017) with <strong>68.4%/83.5%</strong> 5-DoF UQ coverage (ECE = 0.078).
+        <strong>Real McConkey et al. (2021/2024) DNS/LES benchmarks &amp; stretched-mesh a posteriori DNS validation:</strong>
+        On unseen wall-stretched 96×96 square-duct DNS (Re = 2000, Leave-Re-Out), our spectral-preconditioned stretched-grid solver matches real Pinelli DNS <code>u_ref</code> to
+        <strong>9.29% rel-L2 (r = 0.9986)</strong> with DNS (b<sub>ref</sub>, k<sub>ref</sub>); the bootstrapped 47-invariant Deep Ensemble TBNN achieves
+        <strong>66.7% Frobenius RMSE reduction</strong> (0.6320 → 0.2103), R²(b<sub>22</sub>−b<sub>33</sub>) = 0.6655, <strong>76.6%/93.9%</strong> 5-DoF UQ coverage (ECE = 0.054),
+        and recovers all 8 corner vortices (<strong>r = 0.8456</strong>, 66.92% rel-L2 vs 100% Boussinesq). On 100% unseen separated <strong>periodic hills</strong> (3-seed Leave-Geometry-Out),
+        it achieves <strong>28.1% ± 0.6% RMSE reduction</strong> vs Boussinesq (<strong>27.7% ± 0.6%</strong> vs real k-ω SST ν<sub>t</sub>, 0.2756 → 0.1993 ± 0.0017).
       </p>
     </section>
 
