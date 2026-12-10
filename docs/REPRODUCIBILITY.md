@@ -37,7 +37,7 @@ uv run python run.py --list-methods
 # Quick CPU/CUDA throughput check
 uv run python scripts/benchmark_gpu.py
 
-# Optional: launch the 5 interactive Jupyter / Google Colab walkthrough notebooks
+# Optional: launch the 6 interactive Jupyter / Google Colab walkthrough notebooks
 uv pip install jupyterlab
 uv run jupyter lab notebooks/
 ```

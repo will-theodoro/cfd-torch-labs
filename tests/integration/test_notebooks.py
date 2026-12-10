@@ -17,9 +17,10 @@ NOTEBOOKS_DIR = REPO_ROOT / "notebooks"
 EXPECTED_NOTEBOOKS = [
     "01_pinn_cavity_kovasznay_ghia1982.ipynb",
     "02_pope_basis_so3_and_lumley_realizability.ipynb",
-    "03_square_duct_dns_aposteriori_and_uq.ipynb",
-    "04_multigeometry_lgo_and_wu2019_optimal_nut.ipynb",
-    "05_openfoam_and_rust_deployment_bridge.ipynb",
+    "03_ling2016_tbnn_classic_square_duct.ipynb",
+    "04_square_duct_dns_aposteriori_and_uq.ipynb",
+    "05_multigeometry_lgo_and_wu2019_optimal_nut.ipynb",
+    "06_openfoam_and_rust_deployment_bridge.ipynb",
 ]
 
 
@@ -72,7 +73,7 @@ def test_all_notebooks_valid_nbformat_clean_outputs_and_syntax() -> None:
     "nb_name",
     [
         "02_pope_basis_so3_and_lumley_realizability.ipynb",
-        "05_openfoam_and_rust_deployment_bridge.ipynb",
+        "06_openfoam_and_rust_deployment_bridge.ipynb",
     ],
 )
 def test_zero_download_notebooks_execute_cleanly(
