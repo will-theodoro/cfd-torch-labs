@@ -59,6 +59,7 @@ def evaluate_anisotropy_predictions(
     b_boussinesq: torch.Tensor | None = None,
     b_rans_sst: torch.Tensor | None = None,
     k: torch.Tensor | None = None,
+    k_ref: torch.Tensor | None = None,
     coords: np.ndarray | None = None,
     grid_shape: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
@@ -130,23 +131,62 @@ def evaluate_anisotropy_predictions(
 
     if k is not None:
         r_pred = reynolds_stress_from_anisotropy(b_pred, k).detach().cpu().numpy()
-        r_ref = reynolds_stress_from_anisotropy(b_ref, k).detach().cpu().numpy()
-        metrics["reynolds_stress_rmse"] = float(np.sqrt(np.mean((r_pred - r_ref) ** 2)))
+        r_ref_rans_k = reynolds_stress_from_anisotropy(b_ref, k).detach().cpu().numpy()
+        metrics["reynolds_stress_rmse"] = float(np.sqrt(np.mean((r_pred - r_ref_rans_k) ** 2)))
+        if k_ref is not None:
+            # Physically consistent DNS Reynolds stress tau_DNS = 2 * k_DNS * (b_DNS + I/3)
+            r_ref_dns_k = reynolds_stress_from_anisotropy(b_ref, k_ref).detach().cpu().numpy()
+            metrics["reynolds_stress_rmse_dns_k"] = float(
+                np.sqrt(np.mean((r_pred - r_ref_dns_k) ** 2))
+            )
 
         if grid_shape is not None and coords is not None:
             ny, nz = grid_shape
             if ny * nz == pred_np.shape[0]:
-                yy = coords[:, 0].reshape(ny, nz)
-                zz = coords[:, 1].reshape(ny, nz)
-                dy = float(abs(yy[1, 0] - yy[0, 0]))
-                dz = float(abs(zz[0, 1] - zz[0, 0]))
-                k_grid = k.detach().cpu().numpy().reshape(ny, nz)
-                src_ref = compute_secondary_vorticity_source(
-                    ref_np.reshape(ny, nz, 3, 3), k_grid, dy, dz
+                if coords.shape[1] >= 3:
+                    yy = coords[:, 1].reshape(ny, nz)
+                    zz = coords[:, 2].reshape(ny, nz)
+                else:
+                    yy = coords[:, 0].reshape(ny, nz)
+                    zz = coords[:, 1].reshape(ny, nz)
+                dy_diffs = np.abs(np.diff(yy[:, 0]))
+                dz_diffs = np.abs(np.diff(zz[0, :]))
+                is_uniform = (
+                    float(dy_diffs.max() / max(float(dy_diffs.min()), 1e-12)) < 1.05
+                    and float(dz_diffs.max() / max(float(dz_diffs.min()), 1e-12)) < 1.05
                 )
-                src_pred = compute_secondary_vorticity_source(
-                    pred_np.reshape(ny, nz, 3, 3), k_grid, dy, dz
+                k_grid_pred = k.detach().cpu().numpy().reshape(ny, nz)
+                k_grid_ref = (
+                    k_ref.detach().cpu().numpy().reshape(ny, nz)
+                    if k_ref is not None
+                    else k_grid_pred
                 )
+                if is_uniform:
+                    dy = float(np.mean(dy_diffs))
+                    dz = float(np.mean(dz_diffs))
+                    src_ref = compute_secondary_vorticity_source(
+                        ref_np.reshape(ny, nz, 3, 3), k_grid_ref, dy, dz
+                    )
+                    src_pred = compute_secondary_vorticity_source(
+                        pred_np.reshape(ny, nz, 3, 3), k_grid_pred, dy, dz
+                    )
+                else:
+                    from src.solvers.duct_secondary_rans import compute_vorticity_source_stretched
+
+                    y_vec = torch.tensor(yy[:, 0], dtype=torch.float64)
+                    z_vec = torch.tensor(zz[0, :], dtype=torch.float64)
+                    src_ref = compute_vorticity_source_stretched(
+                        torch.tensor(ref_np.reshape(ny, nz, 3, 3), dtype=torch.float64),
+                        torch.tensor(k_grid_ref, dtype=torch.float64),
+                        y_vec,
+                        z_vec,
+                    ).numpy()
+                    src_pred = compute_vorticity_source_stretched(
+                        torch.tensor(pred_np.reshape(ny, nz, 3, 3), dtype=torch.float64),
+                        torch.tensor(k_grid_pred, dtype=torch.float64),
+                        y_vec,
+                        z_vec,
+                    ).numpy()
                 # Exclude 2-cell border for clean 2nd-order finite differences
                 sl = (slice(2, -2), slice(2, -2))
                 metrics["secondary_vorticity_source"] = {

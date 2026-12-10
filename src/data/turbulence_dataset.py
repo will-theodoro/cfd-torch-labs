@@ -47,6 +47,7 @@ class TurbulenceCase:
     wall_dist: np.ndarray | None = None  # optional (N,) wall distance d_w
     nut_rans: np.ndarray | None = None  # optional (N,) baseline RANS eddy viscosity (e.g. SST)
     k_ref: np.ndarray | None = None  # optional (N,) DNS/LES turbulent kinetic energy
+    u_ref: np.ndarray | None = None  # optional (N, 3) DNS/LES mean velocity (U, V, W)
 
     @property
     def n_points(self) -> int:
@@ -179,6 +180,7 @@ def load_npz_case(
             if "k_ref" in data
             else None
         )
+        u_ref = np.asarray(data["u_ref"], dtype=np.float64) if "u_ref" in data else None
 
     return TurbulenceCase(
         name=name,
@@ -197,6 +199,7 @@ def load_npz_case(
         wall_dist=wall_dist,
         nut_rans=nut_rans,
         k_ref=k_ref,
+        u_ref=u_ref,
     )
 
 

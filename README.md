@@ -32,7 +32,7 @@ uv run python run.py --method tbnn --config configs/turbulence/gen2_wu2018_2019_
 > uv run python run.py --method tbnn dataset=duct_synthetic features=wu2018_wu47 model=wu2019_optimal_nut training.epochs=60
 > uv run python scripts/run_benchmark_suite.py --suite configs/turbulence/suites/leave_re_out_duct_synthetic.yaml
 > uv run python run.py --method pinn --config configs/pinn/cavity_re100_primitive.yaml  # Adam + L-BFGS + Ghia (1982) V&V
-> uv run pytest -v                                                                     # 84 float64 MMS, SO(3), Wu-2019, Hydra & solver tests
+> uv run pytest -v                                                                     # 86 float64 MMS, SO(3), Wu-2019, stretched-DNS & solver tests
 > ```
 >
 > 📖 **Full step-by-step guide by scenario** (environment setup from scratch, Kaggle McConkey DNS download & prep, PINN Ghia 1982, OpenFOAM/Rust ABI v1.1 export, and extending with new closures): **[`docs/REPRODUCIBILITY.md`](docs/REPRODUCIBILITY.md)**.
@@ -55,7 +55,7 @@ Explore the offline KaTeX-rendered **interactive mindmaps** and **step-by-step d
 
 ## Verified Benchmark Results
 
-All results below were measured on an **NVIDIA RTX 3050 Laptop GPU** and are backed by **84 automated `float64` verification & unit tests** (exact Kovasznay MMS $< 10^{-11}$, exact $SO(3)$ invariance across all 47 Wu invariants $< 10^{-11}$ with verified functional Jacobian rank 11 and 27/20 $O(3)$ reflection parity, Pope-10 pointwise rank 5, exact Boussinesq / SST `nut_rans` / Wu-2018 $\nu_t^{\text{eff}}$ scaling, Wu-2019 optimal $\nu_t^*$ exact orthogonality $< 10^{-12}$, conservative $g^{(1)} > 0$ implicit/explicit splitting, MPS CPU-`float64` solver fallback, bootstrapped Deep Ensembles & multi-level UQ reliability ECE, Leave-Geometry-Out split guards, multi-seed suite aggregation, Hydra composition/sweeps, and exact spectral DST-I Poisson solver $< 10^{-13}$).
+All results below were measured on an **NVIDIA RTX 3050 Laptop GPU** and are backed by **86 automated `float64` verification & unit tests** (exact Kovasznay MMS $< 10^{-11}$, exact $SO(3)$ invariance across all 47 Wu invariants $< 10^{-11}$ with verified functional Jacobian rank 11 and 27/20 $O(3)$ reflection parity, Pope-10 pointwise rank 5, exact Boussinesq / SST `nut_rans` / Wu-2018 $\nu_t^{\text{eff}}$ scaling, Wu-2019 optimal $\nu_t^*$ exact orthogonality $< 10^{-12}$, conservative $g^{(1)} > 0$ implicit/explicit splitting, MPS CPU-`float64` solver fallback, exact variable-$\nu_{\text{eff}}$ curl & stretched-mesh FV Poisson MMS, direct DNS `u_ref`/`k_ref` validation, bootstrapped Deep Ensembles & 5-DoF UQ reliability diagrams/ECE, Leave-Geometry-Out split guards, multi-seed suite aggregation, Hydra composition/sweeps, and exact spectral DST-I Poisson solver $< 10^{-13}$).
 
 ### Track 1 — 2D Laminar Lid-Driven Cavity PINN ($Re = 100$)
 
@@ -90,9 +90,12 @@ Strict leave-$Re$-out generalization split over the real Kaggle DNS dataset (`ry
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
 | **Exact Linear Boussinesq** | $b = -C_\mu (k/\varepsilon) S$ ($C_\mu = 0.09$) | `0.6320` | — | `0.000` | `0.00%` | — |
 | **`LingTBNN` (2016)** (`ling2016_mcconkey_duct.yaml`) | Pope 5 inv (`ling2016`), 8×30 Tanh | `0.2581` | **59.2%** | `0.6255` | `0.00%` | — |
-| **`DeepEnsembleTBNN` (Wu 47 + UQ)** (`wu2018_47inv_ensemble_uq_mcconkey_duct.yaml`) | **Wu 47 inv** (`wu2018`) + M=5 $\beta$-NLL + $\mathcal{L}_{\text{real}}$ | **`0.2097`** | **66.8%** | **`0.6663`** | **`0.00%`** | **`93.5%`** ($r = 0.978$) |
+| **`DeepEnsembleTBNN` (Wu 47 + Bootstrapped UQ)** (`wu2018_47inv_ensemble_uq_mcconkey_duct.yaml`) | **Wu 47 inv** (`wu2018`) + M=5 $\beta$-NLL + $\mathcal{L}_{\text{real}}$ | **`0.2103`** | **66.7%** (`66.7%` vs SST `nut_rans`) | **`0.6655`** | **`0.00%`** | **`76.6%/93.9%`** (`ECE=0.054`) |
 
-- Shear-anisotropy generalization on unseen $Re = 2000$ DNS (`DeepEnsembleTBNN`): $b_{12}\; R^2 = 0.759$, $b_{13}\; R^2 = 0.718$, $b_{23}\; R^2 = 0.548$, error-uncertainty correlation $r = 0.978$.
+- **Real stretched-mesh *a posteriori* validation directly against Pinelli (2010) / McConkey (2021) DNS `u_ref` ($96\times 96$, 8.15:1 wall stretching, unseen $Re = 2000$):**
+  - **Solver validation (DNS `b_ref` + DNS `k_ref`):** reproduces the real 3D DNS secondary velocity field `u_ref` to **`9.29%` rel-$L_2$** and **`r = 0.9986`** correlation (peak $|V_{\text{sec}}| = 0.0091$ vs `0.0098` DNS).
+  - **Linear Boussinesq / $k$-$\omega$ SST:** `100.0%` rel-$L_2$ ($V = W = 0$, misses all 8 Prandtl corner vortices).
+  - **Bootstrapped `DeepEnsembleTBNN` (using RANS $k$):** recovers all 8 Prandtl corner vortices with **`r = 0.8456`** velocity correlation against real DNS `u_ref` and **`66.92%` rel-$L_2$** (peak `0.0142` vs `0.0098` DNS; the remaining gap directly reflects the 23% RANS-vs-DNS $k$ discrepancy and 2nd-derivative amplification of *a priori* $b_{ij}$ errors — motivating Phase 2 $R_k$ TKE correction and Phase 4 differentiable RANS training).
 
 #### B) Real Multi-Geometry **Leave-Geometry-Out** Benchmark (3 Seeds + Controlled Ablation) — Unseen Separated `periodic_hills`
 
@@ -127,12 +130,13 @@ Strict cross-geometry generalization split (`configs/turbulence/suites/leave_geo
   - The 2D duct secondary-flow solver uses Wu (2018) implicit/explicit coupling ($\nu_{\text{eff}} = \nu + \nu_t^{\text{eff}}$ implicit + only $b^{\perp}$ explicit, with exact $V=W=0$ for linear Boussinesq and two-way iterative closure re-evaluation on uniform grids; for stretched 3D meshes use [`cfd-openfoam-tbnn`](https://github.com/will-theodoro/cfd-openfoam-tbnn)).
 
 <details>
-<summary><b>View Track 2 Visual Diagnostics (UQ Calibration &amp; Lumley Barycentric Map)</b></summary>
+<summary><b>View Track 2 Visual Diagnostics (Real Stretched-Mesh DNS A Posteriori, 5-DoF Reliability Diagram &amp; Lumley Barycentric Map)</b></summary>
 <p align="center">
-  <img src="docs/assets/figures/tbnn_uq_diagnostics.png" alt="TBNN epistemic/total uncertainty and calibration curve" width="98%">
+  <img src="docs/assets/figures/tbnn_aposteriori_secondary_flow.png" alt="A posteriori stretched-mesh 96x96 McConkey Re=2000 square-duct secondary flow: Real DNS u_ref vs DNS-b_ref Driven vs Boussinesq vs TBNN" width="98%">
 </p>
 <p align="center">
-  <img src="docs/assets/figures/tbnn_barycentric_map.png" alt="Lumley/Banerjee barycentric anisotropy triangle" width="56%">
+  <img src="docs/assets/figures/tbnn_uq_reliability_diagram.png" alt="5-DoF predictive uncertainty reliability diagram and Expected Calibration Error (ECE)" width="46%">
+  <img src="docs/assets/figures/tbnn_barycentric_map.png" alt="Lumley/Banerjee barycentric anisotropy triangle" width="46%">
 </p>
 </details>
 
