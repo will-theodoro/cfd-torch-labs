@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 import yaml
 
+from src.core.registry import MODEL_REGISTRY
 from src.pipelines.hydra_utils import load_hydra_yaml
 
 DatasetSource = Literal["synthetic_duct", "npz"]
@@ -106,8 +107,11 @@ class TBNNModelConfig:
     c_mu: float = 0.09
 
     def __post_init__(self) -> None:
-        if self.name not in VALID_TBNN_MODELS:
-            raise ValueError(f"model.name must be one of {VALID_TBNN_MODELS}, got {self.name!r}")
+        if self.name not in VALID_TBNN_MODELS and self.name not in MODEL_REGISTRY:
+            raise ValueError(
+                f"model.name must be one of {VALID_TBNN_MODELS} or registered in MODEL_REGISTRY "
+                f"({MODEL_REGISTRY.list()}), got {self.name!r}"
+            )
         if not (1 <= self.n_basis <= 10):
             raise ValueError(f"n_basis must be in [1, 10], got {self.n_basis}")
         if self.hidden_dim < 1:

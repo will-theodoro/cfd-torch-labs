@@ -37,7 +37,7 @@ uv run python run.py --list-methods
 # Quick CPU/CUDA throughput check
 uv run python scripts/benchmark_gpu.py
 
-# Optional: launch the 6 interactive Jupyter / Google Colab walkthrough notebooks
+# Optional: launch the 9 interactive Jupyter / Google Colab walkthrough notebooks
 uv pip install jupyterlab
 uv run jupyter lab notebooks/
 ```
@@ -49,12 +49,12 @@ uv run jupyter lab notebooks/
 
 Use this scenario to verify all physics operators, $SO(3)$ equivariance, Lumley realizability, conservative $g^{(1)} > 0$ implicit/explicit splitting, and the full TBNN training pipeline **without downloading external datasets**.
 
-### Step 1: Run the `float64` Verification & Unit Test Suite (89 Tests)
+### Step 1: Run the `float64` Verification & Unit Test Suite (91 Tests)
 ```bash
 uv run ruff check .
 uv run pytest -v
 ```
-Expected result: `All checks passed!` and `89 passed` across `tests/physics/`, `tests/models/`, `tests/solvers/`, and `tests/integration/` (including automated structural + live execution tests for `notebooks/`).
+Expected result: `All checks passed!` and `91 passed` across `tests/physics/`, `tests/models/`, `tests/solvers/`, and `tests/integration/` (including automated structural + live execution tests for `notebooks/`).
 
 ### Step 2: Run a Single Synthetic TBNN Generation
 ```bash

@@ -21,6 +21,9 @@ EXPECTED_NOTEBOOKS = [
     "04_square_duct_dns_aposteriori_and_uq.ipynb",
     "05_multigeometry_lgo_and_wu2019_optimal_nut.ipynb",
     "06_openfoam_and_rust_deployment_bridge.ipynb",
+    "07_aposteriori_rans_solver_and_stability.ipynb",
+    "08_custom_closure_and_hydra_benchmark_guide.ipynb",
+    "09_pinn_streamfunction_and_cavity_re400.ipynb",
 ]
 
 
@@ -74,6 +77,8 @@ def test_all_notebooks_valid_nbformat_clean_outputs_and_syntax() -> None:
     [
         "02_pope_basis_so3_and_lumley_realizability.ipynb",
         "06_openfoam_and_rust_deployment_bridge.ipynb",
+        "07_aposteriori_rans_solver_and_stability.ipynb",
+        "08_custom_closure_and_hydra_benchmark_guide.ipynb",
     ],
 )
 def test_zero_download_notebooks_execute_cleanly(
