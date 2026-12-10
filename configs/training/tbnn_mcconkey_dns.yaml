@@ -1,4 +1,4 @@
-# Real McConkey et al. (2021) DNS training schedule (96x96 stretched mesh -> DST-I disabled)
+# Real McConkey et al. (2021) DNS training schedule (96x96 wall-stretched duct -> stretched 2D solver enabled)
 dtype: "float32"
 epochs: 200
 batch_size: 2048
@@ -10,7 +10,7 @@ lambda_realizability: 1.0
 lambda_coeff_l2: 1.0e-5
 grad_clip: 5.0
 enforce_realizability_eval: true
-# McConkey 96x96 mesh is wall-stretched (~8.1x ratio); use cfd-openfoam-tbnn for 3D a posteriori RANS
-run_aposteriori_solver: false
-aposteriori_max_iter: 2500
+# Stretched-grid spectral-preconditioned 2D solver validates directly against real DNS u_ref & k_ref
+run_aposteriori_solver: true
+aposteriori_max_iter: 4000
 log_every: 20

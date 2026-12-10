@@ -44,12 +44,12 @@ uv run python scripts/benchmark_gpu.py
 
 Use this scenario to verify all physics operators, $SO(3)$ equivariance, Lumley realizability, conservative $g^{(1)} > 0$ implicit/explicit splitting, and the full TBNN training pipeline **without downloading external datasets**.
 
-### Step 1: Run the `float64` Verification & Unit Test Suite (84 Tests)
+### Step 1: Run the `float64` Verification & Unit Test Suite (86 Tests)
 ```bash
 uv run ruff check .
 uv run pytest -v
 ```
-Expected result: `All checks passed!` and `84 passed` across `tests/physics/`, `tests/models/`, `tests/solvers/`, and `tests/integration/`.
+Expected result: `All checks passed!` and `86 passed` across `tests/physics/`, `tests/models/`, `tests/solvers/`, and `tests/integration/`.
 
 ### Step 2: Run a Single Synthetic TBNN Generation
 ```bash
