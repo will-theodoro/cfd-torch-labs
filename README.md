@@ -6,6 +6,7 @@
 [![PyTorch 2.4+](https://img.shields.io/badge/PyTorch-2.4%2B-EE4C2C.svg)](pyproject.toml)
 [![Code style: Ruff](https://img.shields.io/badge/code%20style-ruff-261230.svg)](pyproject.toml)
 [![Docs: Interactive KaTeX](https://img.shields.io/badge/Docs-Interactive%20Mindmaps-0ea5e9.svg)](https://will-theodoro.github.io/cfd-torch-labs/)
+[![Notebooks: Jupyter / Colab](https://img.shields.io/badge/Notebooks-5%20Interactive%20Labs-F37626.svg?logo=jupyter)](notebooks/README.md)
 
 **Scientific Machine Learning for Computational Fluid Dynamics in PyTorch (CUDA / Apple MPS / CPU), engineered with exact mathematical Verification & Validation.**
 Bridges verified 2D Navier–Stokes **PINNs** (Ghia 1982: `1.07%` rel. $L_2$) and the evolution of **$SO(3)$-equivariant TBNN** turbulence closures from Ling et al. (2016) to Wu et al. (2018) 47 invariants, Deep Ensemble UQ, OpenFOAM export, and *a posteriori* secondary-flow RANS validation.
@@ -32,10 +33,10 @@ uv run python run.py --method tbnn --config configs/turbulence/gen2_wu2018_2019_
 > uv run python run.py --method tbnn dataset=duct_synthetic features=wu2018_wu47 model=wu2019_optimal_nut training.epochs=60
 > uv run python scripts/run_benchmark_suite.py --suite configs/turbulence/suites/leave_re_out_duct_synthetic.yaml
 > uv run python run.py --method pinn --config configs/pinn/cavity_re100_primitive.yaml  # Adam + L-BFGS + Ghia (1982) V&V
-> uv run pytest -v                                                                     # 86 float64 MMS, SO(3), Wu-2019, stretched-DNS & solver tests
+> uv run pytest -v                                                                     # 89 float64 MMS, SO(3), Wu-2019, stretched-DNS, notebook & solver tests
 > ```
 >
-> 📖 **Full step-by-step guide by scenario** (environment setup from scratch, Kaggle McConkey DNS download & prep, PINN Ghia 1982, OpenFOAM/Rust ABI v1.1 export, and extending with new closures): **[`docs/REPRODUCIBILITY.md`](docs/REPRODUCIBILITY.md)**.
+> 📖 **Full step-by-step guide by scenario:** **[`docs/REPRODUCIBILITY.md`](docs/REPRODUCIBILITY.md)** · 📓 **Interactive Jupyter / Google Colab labs (5 notebooks):** **[`notebooks/README.md`](notebooks/README.md)**.
 
 ---
 
@@ -51,11 +52,21 @@ Explore the offline KaTeX-rendered **interactive mindmaps** and **step-by-step d
 - **Conceptual Guide 01:** Complete derivations from continuum mechanics to Reynolds-stress anisotropy ([EN](https://will-theodoro.github.io/cfd-torch-labs/en/conceitos/01-mecanica-dos-fluidos.html) · [PT-BR](https://will-theodoro.github.io/cfd-torch-labs/conceitos/01-mecanica-dos-fluidos.html))
 - **Conceptual Guide 02:** TBNN Evolution — Pope (1975) → Wu (2018) 47 invariants, differentiable realizability, Deep Ensemble UQ & *a posteriori* duct RANS ([EN](https://will-theodoro.github.io/cfd-torch-labs/en/conceitos/02-tbnn-evolucao.html) · [PT-BR](https://will-theodoro.github.io/cfd-torch-labs/conceitos/02-tbnn-evolucao.html))
 
+### Interactive Jupyter & Google Colab Notebooks (`notebooks/`)
+
+Five self-contained interactive walkthrough notebooks (thin wrappers over `src/` and Hydra `configs/`, with `MODE = "quick"` vs `"full"` and one-click Colab badges — see **[`notebooks/README.md`](notebooks/README.md)**):
+
+1. [`01_pinn_cavity_kovasznay_ghia1982.ipynb`](notebooks/01_pinn_cavity_kovasznay_ghia1982.ipynb) — Kovasznay `float64` MMS verification + Lid-Driven Cavity PINN + Ghia (1982) validation.
+2. [`02_pope_basis_so3_and_lumley_realizability.ipynb`](notebooks/02_pope_basis_so3_and_lumley_realizability.ipynb) — Pope (1975) basis, Wu (2018) 47-invariant rank/parity diagnostics, $SO(3)$ equivariance (`< 1e-11`), and Lumley barycentric triangle.
+3. [`03_square_duct_dns_aposteriori_and_uq.ipynb`](notebooks/03_square_duct_dns_aposteriori_and_uq.ipynb) — Real McConkey/Pinelli $96\times 96$ stretched-mesh DNS (auto-fallback to synthetic), *a posteriori* secondary-flow RANS solver vs DNS `u_ref`, and 5-DoF UQ reliability diagrams.
+4. [`04_multigeometry_lgo_and_wu2019_optimal_nut.ipynb`](notebooks/04_multigeometry_lgo_and_wu2019_optimal_nut.ipynb) — Leave-Geometry-Out on unseen `periodic_hills`, controlled Gen 1 → Gen 2 ablation, and Wu (2019) optimal $\nu_t^*$ conditioning.
+5. [`05_openfoam_and_rust_deployment_bridge.ipynb`](notebooks/05_openfoam_and_rust_deployment_bridge.ipynb) — OpenFOAM ASCII I/O (`from_openfoam_grad`), JSON ABI v1.1 & TorchScript export, and `float64` parity verification.
+
 ---
 
 ## Verified Benchmark Results
 
-All results below were measured on an **NVIDIA RTX 3050 Laptop GPU** and are backed by **86 automated `float64` verification & unit tests** (exact Kovasznay MMS $< 10^{-11}$, exact $SO(3)$ invariance across all 47 Wu invariants $< 10^{-11}$ with verified functional Jacobian rank 11 and 27/20 $O(3)$ reflection parity, Pope-10 pointwise rank 5, exact Boussinesq / SST `nut_rans` / Wu-2018 $\nu_t^{\text{eff}}$ scaling, Wu-2019 optimal $\nu_t^*$ exact orthogonality $< 10^{-12}$, conservative $g^{(1)} > 0$ implicit/explicit splitting, MPS CPU-`float64` solver fallback, exact variable-$\nu_{\text{eff}}$ curl & stretched-mesh FV Poisson MMS, direct DNS `u_ref`/`k_ref` validation, bootstrapped Deep Ensembles & 5-DoF UQ reliability diagrams/ECE, Leave-Geometry-Out split guards, multi-seed suite aggregation, Hydra composition/sweeps, and exact spectral DST-I Poisson solver $< 10^{-13}$).
+All results below were measured on an **NVIDIA RTX 3050 Laptop GPU** and are backed by **89 automated `float64` verification & unit tests** (exact Kovasznay MMS $< 10^{-11}$, exact $SO(3)$ invariance across all 47 Wu invariants $< 10^{-11}$ with verified functional Jacobian rank 11 and 27/20 $O(3)$ reflection parity, Pope-10 pointwise rank 5, exact Boussinesq / SST `nut_rans` / Wu-2018 $\nu_t^{\text{eff}}$ scaling, Wu-2019 optimal $\nu_t^*$ exact orthogonality $< 10^{-12}$, conservative $g^{(1)} > 0$ implicit/explicit splitting, MPS CPU-`float64` solver fallback, exact variable-$\nu_{\text{eff}}$ curl & stretched-mesh FV Poisson MMS, direct DNS `u_ref`/`k_ref` validation, bootstrapped Deep Ensembles & 5-DoF UQ reliability diagrams/ECE, Leave-Geometry-Out split guards, multi-seed suite aggregation, Hydra composition/sweeps, and exact spectral DST-I Poisson solver $< 10^{-13}$).
 
 ### Track 1 — 2D Laminar Lid-Driven Cavity PINN ($Re = 100$)
 
