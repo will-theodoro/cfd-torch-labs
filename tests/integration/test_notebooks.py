@@ -86,3 +86,21 @@ def test_zero_download_notebooks_execute_cleanly(
 ) -> None:
     """Execute zero-download notebooks end-to-end in CI so they never silently bit-rot."""
     _exec_notebook(NOTEBOOKS_DIR / nb_name, monkeypatch)
+
+
+def test_visualization_modules_preserve_jupyter_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Importing visualization helpers inside Jupyter/IPython must not force non-interactive Agg."""
+    import importlib
+    import sys
+    import types
+
+    import src.utils.tbnn_visualization as tbnn_vis
+    import src.utils.visualization as vis
+
+    calls: list[str] = []
+    monkeypatch.setitem(sys.modules, "ipykernel", types.ModuleType("ipykernel"))
+    monkeypatch.setattr(matplotlib, "use", lambda backend, *a, **kw: calls.append(str(backend)))
+
+    importlib.reload(vis)
+    importlib.reload(tbnn_vis)
+    assert calls == [], f"Visualization modules overrode Jupyter backend via matplotlib.use({calls})"
