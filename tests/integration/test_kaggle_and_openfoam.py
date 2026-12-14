@@ -231,3 +231,94 @@ def test_export_tbnn_openfoam_torchscript_and_json_parity(
         assert r_written.shape == (16, 3, 3)
         assert nut_written.shape == (16,)
         assert np.all(nut_written >= 0.0)
+
+
+def test_export_openfoam_sanitizes_legacy_degenerate_std(tmp_path: Path) -> None:
+    """TorchScript/JSON export and OpenFOAM inference must sanitize legacy std=0.0 and std=1e-6."""
+    from src.pipelines.tbnn_config import tbnn_config_to_dict
+    from src.pipelines.tbnn_runner import build_tbnn_model
+
+    cfg = tbnn_config_from_dict(
+        {
+            "experiment_name": "legacy_std_export",
+            "seed": 7,
+            "features": {
+                "scaling": "ling2016",
+                "invariant_set": "pope5",
+                "invariant_norm": "rational",
+                "standardize": True,
+            },
+            "model": {
+                "name": "ling_tbnn",
+                "hidden_dim": 16,
+                "num_layers": 2,
+                "activation": "tanh",
+            },
+            "training": {"dtype": "float64", "enforce_realizability_eval": True},
+        }
+    )
+    torch.manual_seed(7)
+    model = build_tbnn_model(cfg).double()
+    legacy_stats = {
+        "invariant_set": "pope5",
+        "mean": [0.2, -0.2, 0.0, 0.0, 0.1],
+        "std": [0.4, 0.5, 0.0, 1e-6, 0.3],
+    }
+    ckpt_path = tmp_path / "legacy_best.pt"
+    torch.save(
+        {
+            "model_state_dict": model.state_dict(),
+            "config": tbnn_config_to_dict(cfg),
+            "feature_stats": legacy_stats,
+            "best_val_loss": 0.01,
+        },
+        ckpt_path,
+    )
+
+    ts_path, json_path = export_tbnn_checkpoint(
+        ckpt_path,
+        output_dir=tmp_path / "export",
+        expect_openfoam_grad=False,
+    )
+    ts_module = torch.jit.load(str(ts_path))
+    assert ts_module.inv_std.tolist() == [0.4, 0.5, 1.0, 1.0, 0.3]
+
+    json_meta = json.loads(json_path.read_text(encoding="utf-8"))
+    assert json_meta["feature_stats"]["std"] == [0.4, 0.5, 1.0, 1.0, 0.3]
+
+    # Verify finite inference and absence of 1e6 noise amplification on 2D pure shear
+    grad_base = torch.zeros((8, 3, 3), dtype=torch.float64)
+    grad_base[:, 0, 1] = torch.linspace(0.5, 3.0, 8, dtype=torch.float64)
+    torch.manual_seed(0)
+    grad_noisy = grad_base + 1e-12 * torch.randn_like(grad_base)
+    k_t = torch.full((8,), 0.25, dtype=torch.float64)
+    eps_t = torch.full((8,), 0.15, dtype=torch.float64)
+
+    b_base, b_lin_base, b_nl_base = ts_module(grad_base, k_t, eps_t)
+    b_noisy, _, _ = ts_module(grad_noisy, k_t, eps_t)
+    assert torch.isfinite(b_base).all()
+    assert torch.isfinite(b_lin_base).all()
+    assert torch.isfinite(b_nl_base).all()
+    assert torch.isfinite(b_noisy).all()
+    assert (b_noisy - b_base).abs().max().item() < 1e-9
+
+    # Verify predict_openfoam_time_dir also sanitizes legacy std=0.0 and std=1e-6 cleanly
+    tdir = tmp_path / "of_legacy" / "1000"
+    tdir.mkdir(parents=True)
+    tensor_lines = ["internalField nonuniform List<tensor>\n8\n(\n"]
+    for m in grad_noisy.numpy():
+        tensor_lines.append("(" + " ".join(f"{v:.12e}" for v in m.ravel()) + ")\n")
+    tensor_lines.append(")\n;\n")
+    (tdir / "gradU").write_text("".join(tensor_lines), encoding="utf-8")
+    write_openfoam_scalar_field(k_t.numpy(), tdir / "k", object_name="k")
+    write_openfoam_scalar_field(eps_t.numpy(), tdir / "epsilon", object_name="epsilon")
+
+    res = predict_openfoam_time_dir(
+        ckpt_path,
+        time_dir=tdir,
+        transpose_grad_u=False,
+        device_str="cpu",
+    )
+    assert res["n_cells"] == 8
+    b_of = read_openfoam_internal_field(tdir / "b_tbnn")
+    assert np.isfinite(b_of).all()

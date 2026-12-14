@@ -26,6 +26,16 @@ from src.physics.turbulence.wu2018_invariants import (
     nondimensionalize_pressure_tke_gradients,
 )
 
+_DEGENERATE_STD_TOL: float = 1e-6
+
+
+def sanitize_standardize_std(
+    std: torch.Tensor,
+    tol: float = _DEGENERATE_STD_TOL,
+) -> torch.Tensor:
+    """Replace degenerate/near-zero std (<= tol) with 1.0 to avoid 1e6 noise amplification."""
+    return torch.where(std <= tol, torch.ones_like(std), std)
+
 
 @dataclass
 class TurbulenceCase:
@@ -400,7 +410,8 @@ def prepare_tbnn_features(
     if standardize:
         if standardize_stats is None:
             mean = inv_scaled.mean(dim=0)
-            std = inv_scaled.std(dim=0).clamp_min(1e-6)
+            raw_std = inv_scaled.std(dim=0)
+            std = sanitize_standardize_std(raw_std)
             stats: dict[str, Any] = {
                 "invariant_set": invariant_set,
                 "mean": [float(v) for v in mean.tolist()],
@@ -408,8 +419,11 @@ def prepare_tbnn_features(
             }
         else:
             mean = torch.tensor(standardize_stats["mean"], dtype=torch.float64)
-            std = torch.tensor(standardize_stats["std"], dtype=torch.float64).clamp_min(1e-6)
+            std = sanitize_standardize_std(
+                torch.tensor(standardize_stats["std"], dtype=torch.float64)
+            )
             stats = dict(standardize_stats)
+            stats["std"] = [float(v) for v in std.tolist()]
         inv_final = (inv_scaled - mean) / std
     else:
         inv_final = inv_scaled
