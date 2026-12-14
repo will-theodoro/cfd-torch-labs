@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from eval import main as eval_main
-from src.config import config_from_dict
-from train import train
+import run as unified_runner
+from src.pipelines.pinn_config import config_from_dict
+from src.pipelines.pinn_runner import train_pinn as train
 
 
 def test_end_to_end_train_and_eval_smoke(tmp_path: Path) -> None:
@@ -59,10 +59,12 @@ def test_end_to_end_train_and_eval_smoke(tmp_path: Path) -> None:
     assert (run_dir / "figures" / "ghia_comparison.png").exists()
     assert (run_dir / "figures" / "training_history.png").exists()
 
-    # Re-evaluate standalone via eval.py CLI into a separate folder
+    # Re-evaluate standalone via unified run.py --method pinn --checkpoint CLI into a separate folder
     eval_out = tmp_path / "eval_standalone"
-    eval_main(
+    unified_runner.main(
         [
+            "--method",
+            "pinn",
             "--checkpoint",
             str(run_dir / "checkpoints" / "best.pt"),
             "--output-dir",

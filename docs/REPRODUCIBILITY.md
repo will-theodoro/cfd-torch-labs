@@ -172,7 +172,7 @@ uv run python run.py --method pinn --config configs/pinn/cavity_re400.yaml
 
 ### Step 2: Re-Evaluate a Saved Checkpoint & Inspect ParaView Export
 ```bash
-uv run python eval.py \
+uv run python run.py --method pinn \
   --checkpoint outputs/runs/<pinn_run>/checkpoints/best.pt
 ```
 Outputs inside `outputs/runs/<pinn_run>/`:
@@ -188,7 +188,7 @@ Use this workflow to take any trained TBNN checkpoint from PyTorch to **OpenFOAM
 
 ### Step 1: Re-Evaluate Any Saved TBNN Checkpoint
 ```bash
-uv run python eval_tbnn.py \
+uv run python run.py --method tbnn \
   --checkpoint outputs/runs/<tbnn_run>/checkpoints/best.pt \
   --device auto
 ```

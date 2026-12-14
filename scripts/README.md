@@ -12,5 +12,3 @@ Standalone CLI helpers grouped by operational domain so researchers can run data
   - `predict_openfoam_case.py` — Runs *a priori* TBNN inference directly on an OpenFOAM ASCII time directory (`gradU`, `k`, `epsilon`/`omega`).
 - **`scripts/run_benchmark_suite.py`:** Executes a multi-generation YAML suite (`configs/turbulence/suites/*.yaml`) and generates provenance-tracked `suite_summary.{json,csv,md}` tables.
 - **`scripts/benchmark_gpu.py`:** Hardware throughput benchmark across CPU/CUDA.
-
-> Legacy flat script paths (`scripts/download_kaggle_dataset.py`, `scripts/prepare_mcconkey_duct.py`, `scripts/export_tbnn_openfoam.py`, `scripts/predict_openfoam_case.py`) remain available as thin compatibility wrappers so existing tutorials and commands keep working seamlessly.
