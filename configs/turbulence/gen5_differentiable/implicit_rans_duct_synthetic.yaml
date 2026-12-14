@@ -1,0 +1,55 @@
+# @package _global_
+# Gen 5 — Differentiable RANS (Solver-in-the-Loop) with O(1)-VRAM Implicit Fixed-Point Adjoint
+# Canonical coupling regime (PHYSICS_RULES.md §1 & §8): semi-coupled
+experiment_name: "gen5_implicit_rans_duct_synthetic"
+seed: 42
+deterministic: false
+output_root: "outputs/runs"
+
+dataset:
+  source: "synthetic_duct"
+  split_protocol: "leave_re_out"
+  train_reynolds: [1800.0, 2600.0]
+  val_reynolds: [2200.0]
+  test_reynolds: [2000.0]
+  synthetic_grid_size: 17
+
+features:
+  scaling: "wu2018"
+  invariant_set: "pope5"
+  invariant_norm: "rational"
+  max_norm: 10.0
+  standardize: true
+
+model:
+  name: "implicit_rans_tbnn"
+  n_invariants: 5
+  n_basis: 10
+  hidden_dim: 32
+  num_blocks: 3
+  activation: "silu"
+  dropout: 0.0
+  c_mu: 0.09
+
+training:
+  dtype: "float32"
+  epochs: 30
+  batch_size: 128
+  lr: 1.0e-3
+  min_lr: 1.0e-5
+  weight_decay: 1.0e-5
+  lambda_realizability: 0.0
+  lambda_coeff_l2: 1.0e-5
+  grad_clip: 5.0
+  enforce_realizability_eval: true
+  run_aposteriori_solver: true
+  aposteriori_max_iter: 3000
+  coupling_regime: "semi-coupled"
+  solver_in_the_loop: true
+  lambda_velocity_aposteriori: 25.0
+  implicit_solver_max_iter: 1500
+  implicit_solver_tol: 1.0e-6
+  implicit_adjoint_max_iter: 1500
+  implicit_adjoint_tol: 1.0e-6
+  implicit_adjoint_damping: 0.85
+  log_every: 5

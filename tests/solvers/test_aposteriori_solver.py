@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 import numpy as np
 import torch
 
+from src.core.registry import MODEL_REGISTRY
 from src.data.turbulence_dataset import generate_synthetic_square_duct_case
 from src.solvers.duct_secondary_rans import (
     _diff1_nonuniform_axis0,
@@ -16,6 +18,10 @@ from src.solvers.duct_secondary_rans import (
     solve_duct_secondary_flow,
     solve_duct_secondary_flow_stretched,
     solve_poisson_dirichlet_2d,
+)
+from src.solvers.implicit_diff_rans import (
+    CANONICAL_IMPLICIT_RANS_COUPLING,
+    solve_differentiable_duct_rans,
 )
 
 
@@ -221,3 +227,143 @@ def test_uniform_solver_implicit_explicit_split_invariance() -> None:
     err_approx = float(np.linalg.norm(np.hypot(sol_approx.v_mean, sol_approx.w_mean) - spd0) / np.linalg.norm(spd0))
     assert err_exact < 0.02, f"Exact variable-nu curl split error too large: {err_exact:.3%}"
     assert err_exact < 0.1 * err_approx, "Exact variable-nu curl must dramatically beat approximate split"
+
+
+def test_implicit_diff_rans_gradient_vs_finite_differences_17x17_float64() -> None:
+    """Compare O(1)-VRAM implicit adjoint dL/dtheta against central finite differences on 17x17 float64."""
+    n = 17
+    y = torch.linspace(-1.0, 1.0, n, dtype=torch.float64)
+    z = y.clone()
+    dy = float(y[1] - y[0])
+    dz = float(z[1] - z[0])
+    yy, zz = torch.meshgrid(y, z, indexing="ij")
+
+    k_grid = torch.full((n, n), 0.05, dtype=torch.float64)
+    nu = 0.01
+
+    # Smooth symmetric traceless basis fields for (b_22 - b_33) and b_23 plus variable eddy viscosity
+    phi_norm_1 = torch.sin(math.pi * yy) * torch.sin(math.pi * zz)
+    phi_norm_2 = torch.sin(2.0 * math.pi * yy) * torch.sin(math.pi * zz)
+    phi_shear = (1.0 - yy**2) * (1.0 - zz**2) * yy * zz
+    phi_nut = (1.0 - yy**2) * (1.0 - zz**2)
+
+    def _build_fields(theta: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        b_grid = torch.zeros((n, n, 3, 3), dtype=torch.float64)
+        b_diff = theta[0] * phi_norm_1 + theta[1] * phi_norm_2
+        b_23 = theta[2] * phi_shear
+        b_grid = b_grid.clone()
+        b_grid[:, :, 1, 1] = b_diff
+        b_grid[:, :, 2, 2] = -b_diff
+        b_grid[:, :, 1, 2] = b_23
+        b_grid[:, :, 2, 1] = b_23
+        nu_t = theta[3] * phi_nut
+        return b_grid, nu_t
+
+    # Target velocities from a nearby ground-truth parameter vector
+    theta_ref = torch.tensor([0.08, -0.025, 0.06, 0.012], dtype=torch.float64)
+    with torch.no_grad():
+        b_ref, nut_ref = _build_fields(theta_ref)
+        ref_out = solve_differentiable_duct_rans(
+            b_ref,
+            k_grid,
+            dy=dy,
+            dz=dz,
+            nu=nu,
+            nu_t_grid=nut_ref,
+            max_iter=6000,
+            tol=1.0e-10,
+        )
+        v_target = ref_out["v_mean"].detach()
+        w_target = ref_out["w_mean"].detach()
+
+    theta0 = torch.tensor([0.05, 0.015, 0.03, 0.008], dtype=torch.float64, requires_grad=True)
+
+    def _eval_loss(th: torch.Tensor) -> tuple[torch.Tensor, str]:
+        b_g, nut_g = _build_fields(th)
+        out = solve_differentiable_duct_rans(
+            b_g,
+            k_grid,
+            dy=dy,
+            dz=dz,
+            nu=nu,
+            nu_t_grid=nut_g,
+            max_iter=6000,
+            tol=1.0e-10,
+            adjoint_max_iter=6000,
+            adjoint_tol=1.0e-10,
+            adjoint_damping=0.85,
+        )
+        loss = 0.5 * (
+            torch.sum((out["v_mean"] - v_target) ** 2)
+            + torch.sum((out["w_mean"] - w_target) ** 2)
+            + 0.1 * torch.sum(out["psi"] ** 2)
+        )
+        return loss, out["coupling_regime"]
+
+    loss0, regime = _eval_loss(theta0)
+    assert regime == CANONICAL_IMPLICIT_RANS_COUPLING == "semi-coupled"
+    loss0.backward()
+    assert theta0.grad is not None
+    g_imp = theta0.grad.detach().clone()
+    assert torch.isfinite(g_imp).all()
+    assert float(g_imp.abs().min().item()) > 0.0
+
+    # Central finite differences in float64
+    eps = 1.0e-5
+    g_fd = torch.zeros_like(g_imp)
+    with torch.no_grad():
+        base = theta0.detach().clone()
+        for j in range(base.numel()):
+            tp = base.clone()
+            tm = base.clone()
+            tp[j] += eps
+            tm[j] -= eps
+            lp, _ = _eval_loss(tp)
+            lm, _ = _eval_loss(tm)
+            g_fd[j] = (lp - lm) / (2.0 * eps)
+
+    rel_err_vec = float(torch.linalg.norm(g_imp - g_fd) / torch.linalg.norm(g_fd).clamp_min(1e-12))
+    rel_err_max = float(((g_imp - g_fd).abs() / g_fd.abs().clamp_min(1e-12)).max().item())
+    assert rel_err_vec < 1.0e-3, (
+        f"Implicit adjoint vector rel error {rel_err_vec:.3e} >= 1e-3 (imp={g_imp.tolist()}, fd={g_fd.tolist()})"
+    )
+    assert rel_err_max < 1.0e-3, (
+        f"Implicit adjoint component rel error {rel_err_max:.3e} >= 1e-3 "
+        f"(imp={g_imp.tolist()}, fd={g_fd.tolist()})"
+    )
+
+
+def test_gen5_implicit_rans_config_and_tbnn_runner_integration(tmp_path: Path) -> None:
+    """Verify Gen-5 YAML config, MODEL_REGISTRY entry, canonical coupling label, and runner loop."""
+    import json
+
+    from src.pipelines.tbnn_config import load_tbnn_config
+    from src.pipelines.tbnn_runner import train_tbnn
+
+    assert "implicit_rans_tbnn" in MODEL_REGISTRY
+    repo_root = Path(__file__).resolve().parents[2]
+    cfg_path = (
+        repo_root / "configs" / "turbulence" / "gen5_differentiable" / "implicit_rans_duct_synthetic.yaml"
+    )
+    cfg = load_tbnn_config(cfg_path)
+    assert cfg.model.name == "implicit_rans_tbnn"
+    assert cfg.training.coupling_regime == "semi-coupled"
+    assert cfg.training.solver_in_the_loop is True
+
+    # Fast 2-epoch smoke integration on CPU (17x17 mesh)
+    cfg.training.epochs = 2
+    cfg.training.log_every = 1
+    cfg.training.implicit_solver_max_iter = 400
+    cfg.training.implicit_adjoint_max_iter = 400
+    cfg.training.aposteriori_max_iter = 600
+    out_dir, metrics = train_tbnn(cfg, device_str="cpu", run_dir=tmp_path / "gen5_smoke", skip_eval=False)
+
+    assert metrics is not None
+    assert metrics["coupling_regime"] == "semi-coupled"
+    assert metrics["solver_in_the_loop"] is True
+    case_ap = metrics["cases"]["synthetic_duct_Re2000"]["aposteriori_secondary_flow"]
+    assert case_ap["coupling_regime"] == "semi-coupled"
+
+    hist = json.loads((out_dir / "history.json").read_text(encoding="utf-8"))
+    assert len(hist) == 2
+    assert all("vel_aposteriori_mse" in row and math.isfinite(row["vel_aposteriori_mse"]) for row in hist)

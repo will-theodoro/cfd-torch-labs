@@ -23,7 +23,9 @@ TBNNModelName = Literal[
     "wu2019_optimal_nut",
     "heteroscedastic_tbnn",
     "ensemble_tbnn",
+    "implicit_rans_tbnn",
 ]
+CouplingRegime = Literal["frozen-RANS", "semi-coupled", "full-coupled-RANS"]
 
 VALID_TBNN_MODELS = (
     "boussinesq",
@@ -32,7 +34,9 @@ VALID_TBNN_MODELS = (
     "wu2019_optimal_nut",
     "heteroscedastic_tbnn",
     "ensemble_tbnn",
+    "implicit_rans_tbnn",
 )
+VALID_COUPLING_REGIMES = ("frozen-RANS", "semi-coupled", "full-coupled-RANS")
 
 
 @dataclass
@@ -144,6 +148,14 @@ class TBNNTrainingConfig:
     enforce_realizability_eval: bool = True
     run_aposteriori_solver: bool = True
     aposteriori_max_iter: int = 8000
+    coupling_regime: CouplingRegime = "frozen-RANS"
+    solver_in_the_loop: bool = False
+    lambda_velocity_aposteriori: float = 0.0
+    implicit_solver_max_iter: int = 1500
+    implicit_solver_tol: float = 1.0e-6
+    implicit_adjoint_max_iter: int = 1500
+    implicit_adjoint_tol: float = 1.0e-6
+    implicit_adjoint_damping: float = 0.85
     log_every: int = 15
 
     def __post_init__(self) -> None:
@@ -157,6 +169,13 @@ class TBNNTrainingConfig:
             raise ValueError("training.beta_nll must be in [0, 1]")
         if self.lambda_realizability < 0 or self.lambda_coeff_l2 < 0:
             raise ValueError("Regularization lambdas must be >= 0")
+        if self.lambda_velocity_aposteriori < 0:
+            raise ValueError("training.lambda_velocity_aposteriori must be >= 0")
+        if self.coupling_regime not in VALID_COUPLING_REGIMES:
+            raise ValueError(
+                f"training.coupling_regime must be one of {VALID_COUPLING_REGIMES}, "
+                f"got {self.coupling_regime!r}"
+            )
 
 
 @dataclass

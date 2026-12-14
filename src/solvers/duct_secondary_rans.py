@@ -1098,8 +1098,12 @@ def evaluate_aposteriori_duct_flow(
             return 0.0
         return float(np.corrcoef(a, b)[0, 1])
 
+    canonical_regime = (
+        "semi-coupled" if (closure_fn is not None and not use_stretched) else "frozen-RANS"
+    )
     metrics: dict[str, Any] = {
         "coupling_mode": coupling_mode,
+        "coupling_regime": canonical_regime,
         "tbnn_v_rel_l2": _rel_l2(sol_tbnn.v_mean, sol_ref.v_mean),
         "tbnn_w_rel_l2": _rel_l2(sol_tbnn.w_mean, sol_ref.w_mean),
         "tbnn_speed_rel_l2": _rel_l2(speed_tbnn, speed_ref),
