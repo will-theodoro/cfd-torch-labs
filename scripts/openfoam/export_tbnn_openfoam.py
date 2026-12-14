@@ -26,6 +26,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from src.data.turbulence_dataset import sanitize_standardize_std  # noqa: E402
 from src.physics.turbulence.kinematics import (  # noqa: E402
     decompose_velocity_gradient,
     from_openfoam_grad,
@@ -69,7 +70,7 @@ class OpenFOAMTBNNWrapper(nn.Module):
         self.register_buffer("inv_mean", torch.tensor(feature_stats["mean"], dtype=torch.float64))
         self.register_buffer(
             "inv_std",
-            torch.tensor(feature_stats["std"], dtype=torch.float64).clamp_min(1e-6),
+            sanitize_standardize_std(torch.tensor(feature_stats["std"], dtype=torch.float64)),
         )
 
     def _compute_outputs(
@@ -188,6 +189,9 @@ def export_tbnn_checkpoint(
         min_lv = float(getattr(model.members[0], "min_log_var", min_lv))
         max_lv = float(getattr(model.members[0], "max_log_var", max_lv))
 
+    sanitized_feature_stats = dict(feature_stats)
+    sanitized_feature_stats["std"] = [float(v) for v in wrapper.inv_std.detach().cpu().tolist()]
+
     json_payload: dict[str, Any] = {
         "schema_version": "1.1",
         "model_name": cfg.model.name,
@@ -202,7 +206,7 @@ def export_tbnn_checkpoint(
         "c_mu": cfg.model.c_mu,
         "min_log_var": min_lv,
         "max_log_var": max_lv,
-        "feature_stats": feature_stats,
+        "feature_stats": sanitized_feature_stats,
         "state_dict": {k_name: v.detach().cpu().tolist() for k_name, v in model.state_dict().items()},
     }
     json_path = out_dir / "tbnn_weights.json"
