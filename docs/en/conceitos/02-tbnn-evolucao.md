@@ -3,15 +3,17 @@
 
 This guide complements the Fluid Mechanics conceptual guide and details the mathematical and computational formulation implemented in **`cfd-torch-labs`** for data-driven RANS turbulence closure modeling — from the seminal work of Ling, Kurzawski, and Templeton (2016) to modern post-2016 extensions.
 
-## Pope's (1975) representation theorem and SO(3) equivariance
+## Pope's (1975) representation theorem and static O(3) equivariance
 
 ### 1.1 Why not predict $b_{ij}$ directly?
 
-A naive neural network mapping $\nabla \bar{\mathbf{U}} \mapsto b_{ij}$ component by component **violates material frame indifference** (rotational objectivity): rotating the coordinate frame by a proper orthogonal matrix $Q \in SO(3)$ ($Q^T Q = I, \det Q = +1$) yields physically inconsistent predictions.
+A naive neural network mapping $\nabla \bar{\mathbf{U}} \mapsto b_{ij}$ component by component **violates static orthogonal $O(3)$ equivariance**: rotating or reflecting the coordinate frame by a time-independent orthogonal matrix $Q \in O(3)$ ($Q^T Q = I, \dot{Q} = 0, \det Q = \pm 1$) yields physically inconsistent predictions.
 
-To respect objectivity by construction, a constitutive closure must satisfy **exact rotational equivariance**:
+To satisfy **Galilean invariance** ($\mathbf{x}^* = \mathbf{x} + \mathbf{V}_0 t$) and **static orthogonal $O(3)$ equivariance** by construction, a constitutive closure must satisfy:
 
-$$b\!\left(Q S Q^T,\, Q R Q^T\right) = Q\, b(S, R)\, Q^T \qquad \forall Q \in SO(3).$$
+$$b\!\left(Q S Q^T,\, Q R Q^T\right) = Q\, b(S, R)\, Q^T \qquad \forall Q \in O(3),\; \dot{Q} = 0.$$
+
+> **Rigorous distinction — material objectivity ($Q(t)$) vs. static $O(3)$ equivariance:** Standard TBNNs parameterized by $(S, R)$ do **not** guarantee material objectivity (frame indifference under time-dependent rotations $Q = Q(t)$), because the rotation-rate tensor $R$ is **not objective**: $R^* = Q R Q^T + \dot{Q} Q^T$. Full objectivity in rotating frames requires explicitly coupling the frame rotation rate in the form $R + \Omega^{\text{frame}}$.
 
 ### 1.2 Pope's (1975) integrity basis
 
@@ -59,9 +61,11 @@ $$\widehat{\nabla k} = \frac{\nabla k}{\|\nabla k\|_2 + \varepsilon/\sqrt{k}}, \
 
 ### 3.2 Antisymmetric gradient tensors $(A_p, A_k)$ and the 47-invariant integrity basis
 
-To preserve exact $SO(3)$ equivariance, each nondimensional vector $\mathbf{v} \in \{\widehat{\nabla p}, \widehat{\nabla k}\}$ is mapped to its skew-symmetric Levi-Civita dual:
+To preserve exact equivariance under proper rotations $SO(3)$, each nondimensional polar vector $\mathbf{v} \in \{\widehat{\nabla p}, \widehat{\nabla k}\}$ is mapped to its skew-symmetric Levi-Civita dual:
 
-$$(A_v)_{ij} = -\epsilon_{ijk} v_k \implies A_{Qv} = Q A_v Q^T \quad \forall Q \in SO(3).$$
+$$(A_v)_{ij} = -\epsilon_{ijk} v_k \implies A_{Qv} = (\det Q)\, Q A_v Q^T \quad \forall Q \in O(3).$$
+
+Because $\epsilon_{ijk}$ is a pseudotensor, $A_p$ and $A_k$ are **pseudotensors** (they flip sign under improper reflections with $\det Q = -1$), so strict equivariance under the full orthogonal group $O(3)$ requires tracking the parity of invariant products containing an odd number of $A_p$ or $A_k$ factors.
 
 Applying Spencer's (1971) polynomial invariant theory to one trace-free symmetric tensor and three skew-symmetric tensors $\{\hat{S}, \hat{R}, A_p, A_k\}$ yields a **polynomial integrity basis of 47 scalar invariants** (with **functional Jacobian rank 11**, matching the 14 independent input degrees of freedom of $\{\hat{S}, \hat{R}, \nabla p, \nabla k\}$ minus 3 $SO(3)$ rotations, and $O(3)$ reflection parity of 27 even and 20 odd invariants):
 
@@ -117,7 +121,13 @@ $$\bar{V}\partial_y \Omega_x + \bar{W}\partial_z \Omega_x = \nabla_\perp \cdot (
 
 $$\nabla_\perp^2 \Psi = -\Omega_x \quad (\Psi|_{\partial\Omega} = 0), \qquad \bar{V} = \partial_z \Psi, \qquad \bar{W} = -\partial_y \Psi.$$
 
-The Poisson equation is diagonalized exactly in $O(N^2 \log N)$ via a 2D Type-I Discrete Sine Transform (DST-I on uniform grids, residual $< 10^{-13}$ in `float64`) and via separable finite-volume eigendecomposition (`solve_poisson_stretched_2d` + exact variable-$\nu_{\text{eff}}$ viscous curl verified to $2.22\times 10^{-16}$) on wall-stretched grids. On real McConkey et al. (2021) square-duct DNS (wall-stretched $96\times 96$ mesh, 8.15:1 ratio, unseen leave-$Re$-out $Re = 2000$), the stretched-mesh solver driven by DNS $(b_{\text{ref}}, k_{\text{ref}})$ directly reproduces the real DNS secondary velocity field `u_ref` to **9.29%** rel-$L_2$ (**$r = 0.9986$**), while the bootstrapped 47-invariant `DeepEnsembleTBNN` reduces Frobenius RMSE by **66.7%** vs exact Boussinesq (`0.6320` $\to$ `0.2103`), reaches $R^2(b_{22}-b_{33}) = 0.6655$, achieves **76.6% / 93.9%** 5-DoF UQ coverage (`ECE = 0.054`), and recovers all 8 corner vortices with **$r = 0.8456$** velocity correlation (`66.92%` rel-$L_2$ vs `100%` Boussinesq) directly against real DNS `u_ref` [M]; for full 3D *a posteriori* RANS validation, see the companion `cfd-openfoam-tbnn` repository.
+Every *a posteriori* experiment explicitly declares one of three canonical coupling regimes:
+
+* **`frozen-RANS`:** frozen base field $(\bar{U}, k, \varepsilon)$; one-way injection of a fixed $b_{ij}$ field to solve $(\Omega_x, \Psi)$ without iterative closure re-evaluation (the regime of the $96\times 96$ stretched-mesh McConkey/Pinelli DNS validation below and the one-way uniform-grid mode).
+* **`semi-coupled`:** iterative two-way coupling of transverse momentum $(\bar{V}, \bar{W}, \Omega_x, \Psi)$ re-evaluating the TBNN on the evolving velocity gradient (`closure_fn` in the 2D uniform solver) while keeping streamwise velocity $\bar{U}(y, z)$ and turbulent scales $(k, \varepsilon)$ frozen.
+* **`full-coupled-RANS`:** full 3D RANS system $(\bar{U}, \bar{V}, \bar{W}, P, k, \varepsilon/\omega)$ solved iteratively with $b_{ij}(\nabla \bar{\mathbf{U}})$ re-evaluated at every iteration (executed in OpenFOAM-11 via the companion `cfd-openfoam-tbnn` repository).
+
+The Poisson equation is diagonalized exactly in $O(N^2 \log N)$ via a 2D Type-I Discrete Sine Transform (DST-I on uniform grids, residual $< 10^{-13}$ in `float64`) and via separable finite-volume eigendecomposition (`solve_poisson_stretched_2d` + exact variable-$\nu_{\text{eff}}$ viscous curl verified to $2.22\times 10^{-16}$) on wall-stretched grids. On real McConkey et al. (2021) square-duct DNS (**`frozen-RANS`** regime, wall-stretched $96\times 96$ mesh, 8.15:1 ratio, unseen leave-$Re$-out $Re = 2000$), the stretched-mesh solver driven by DNS $(b_{\text{ref}}, k_{\text{ref}})$ directly reproduces the real DNS secondary velocity field `u_ref` to **9.29%** rel-$L_2$ (**$r = 0.9986$**), while the bootstrapped 47-invariant `DeepEnsembleTBNN` reduces Frobenius RMSE by **66.7%** vs exact Boussinesq (`0.6320` $\to$ `0.2103`), reaches $R^2(b_{22}-b_{33}) = 0.6655$, achieves **76.6% / 93.9%** 5-DoF UQ coverage (`ECE = 0.054`), and recovers all 8 corner vortices with **$r = 0.8456$** velocity correlation (`66.92%` rel-$L_2$ vs `100%` Boussinesq) directly against real DNS `u_ref` [M]; for 3D *a posteriori* validation in the **`full-coupled-RANS`** regime, see the companion `cfd-openfoam-tbnn` repository.
 
 ### 5.2 Export to OpenFOAM, C++, and Rust
 
