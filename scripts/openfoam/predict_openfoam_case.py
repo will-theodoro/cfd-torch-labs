@@ -24,6 +24,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from src.data.turbulence_dataset import sanitize_standardize_std  # noqa: E402
 from src.io.openfoam import (  # noqa: E402
     load_openfoam_time_directory,
     write_openfoam_scalar_field,
@@ -106,7 +107,7 @@ def predict_openfoam_time_dir(
     inv_scaled = normalize_invariants(raw_inv, mode=cfg.features.invariant_norm)
     if cfg.features.standardize:
         mean = torch.tensor(feature_stats["mean"], dtype=torch.float64)
-        std = torch.tensor(feature_stats["std"], dtype=torch.float64).clamp_min(1e-6)
+        std = sanitize_standardize_std(torch.tensor(feature_stats["std"], dtype=torch.float64))
         inv_scaled = (inv_scaled - mean) / std
 
     basis = compute_pope_tensor_basis(s_hat, r_hat)

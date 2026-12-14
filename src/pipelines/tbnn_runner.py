@@ -28,6 +28,7 @@ from src.data.turbulence_dataset import (
     generate_synthetic_square_duct_case,
     load_npz_case,
     prepare_tbnn_features,
+    sanitize_standardize_std,
     validate_physical_split,
 )
 from src.models.turbulence import (
@@ -162,7 +163,7 @@ def _make_coupled_duct_closure(
     strictly conserving ``b_imp + b_exp == b_total`` even in antidiffusive cells (``g^(1) > 0``).
     """
     inv_mean_f64 = torch.tensor(feature_stats["mean"], dtype=torch.float64)
-    inv_std_f64 = torch.tensor(feature_stats["std"], dtype=torch.float64).clamp_min(1e-6)
+    inv_std_f64 = sanitize_standardize_std(torch.tensor(feature_stats["std"], dtype=torch.float64))
 
     def _coupled_closure(
         v_vel: torch.Tensor,
