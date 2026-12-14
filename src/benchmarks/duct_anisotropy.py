@@ -235,6 +235,7 @@ def evaluate_uq_calibration(
     aleatoric_std: torch.Tensor,
     b_ref: torch.Tensor,
     conformal_calibration: dict[str, Any] | None = None,
+    weighted_conformal: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Evaluate probabilistic calibration on the 5 independent components of traceless symmetric b.
 
@@ -290,11 +291,21 @@ def evaluate_uq_calibration(
         "mean_aleatoric_std": float(np.mean(alea_ind)),
         "error_uncertainty_corr": corr,
     }
-    if conformal_calibration is not None:
+    if weighted_conformal is not None:
+        result["conformal_uq"] = dict(weighted_conformal)
+        result["conformal_coverage_unweighted"] = float(
+            weighted_conformal["conformal_coverage_unweighted"]
+        )
+        result["conformal_coverage_weighted"] = float(
+            weighted_conformal["conformal_coverage_weighted"]
+        )
+        result["conformal_mpiw"] = float(weighted_conformal["conformal_mpiw"])
+    elif conformal_calibration is not None:
         c_nom = [float(a) for a in conformal_calibration["nominal"]]
         c_q = [float(q) for q in conformal_calibration["quantiles"]]
         c_emp = [float(np.mean(z <= q_val)) for q_val in c_q]
         c_ece = float(np.mean([abs(emp - nom) for emp, nom in zip(c_emp, c_nom, strict=True)]))
+        c_mpiw = float(np.mean(2.0 * c_q[-1] * std_ind))
         result["conformal_uq"] = {
             "n_calibration_scores": int(conformal_calibration["n_calibration_scores"]),
             "nominal": c_nom,
@@ -304,7 +315,14 @@ def evaluate_uq_calibration(
             "coverage_95pct": c_emp[-1],
             "calibration_ece": c_ece,
             "q95_scale_vs_gaussian": float(c_q[-1] / 1.959964),
+            "conformal_coverage_unweighted": c_emp[-1],
+            "conformal_coverage_weighted": c_emp[-1],
+            "conformal_mpiw": c_mpiw,
+            "conformal_mpiw_unweighted": c_mpiw,
         }
+        result["conformal_coverage_unweighted"] = c_emp[-1]
+        result["conformal_coverage_weighted"] = c_emp[-1]
+        result["conformal_mpiw"] = c_mpiw
     return result
 
 

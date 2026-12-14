@@ -37,6 +37,7 @@ from src.models.turbulence import (
     HeteroscedasticTBNN,
     Wu2019OptimalNutTBNN,
 )
+from src.physics.turbulence.conformal_uq import evaluate_weighted_conformal_5dof
 from src.physics.turbulence.kinematics import (
     compute_boussinesq_anisotropy,
     compute_optimal_eddy_viscosity,
@@ -490,6 +491,8 @@ def evaluate_tbnn_cases(
 
     uq_enabled = _is_uq_model(model)
     conformal_cal: dict[str, Any] | None = None
+    cal_out: dict[str, torch.Tensor] | None = None
+    cal_inv: torch.Tensor | None = None
     if uq_enabled and val_cases:
         val_ds_cal, _ = prepare_tbnn_features(
             val_cases,
@@ -502,6 +505,7 @@ def evaluate_tbnn_cases(
             standardize_stats=feature_stats,
             dtype=dtype,
         )
+        cal_inv = val_ds_cal.tensors[0]
         cal_out = _predict_dataset(
             model,
             val_ds_cal,
@@ -520,6 +524,7 @@ def evaluate_tbnn_cases(
     all_b_imp, all_b_exp, all_nu_t, all_grad_u, all_k_f64 = [], [], [], [], []
     geom_buckets: dict[str, list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]] = {}
     all_tot_std, all_epi_std, all_alea_std = [], [], []
+    all_test_inv: list[torch.Tensor] = []
 
     for case in test_cases:
         ds, _ = prepare_tbnn_features(
@@ -620,6 +625,20 @@ def evaluate_tbnn_cases(
         geom_buckets.setdefault(case.geometry, []).append((b_pred_eval, b_ref, b_bous))
 
         if uq_enabled:
+            weighted_conf_case = (
+                evaluate_weighted_conformal_5dof(
+                    b_mean_cal=cal_out["b_pred"],
+                    total_std_cal=cal_out["total_std"],
+                    b_ref_cal=cal_out["b_ref"],
+                    b_mean_test=b_pred_eval,
+                    total_std_test=eval_out["total_std"],
+                    b_ref_test=b_ref,
+                    inv_cal=cal_inv,
+                    inv_test=ds.tensors[0],
+                )
+                if cal_out is not None
+                else None
+            )
             uq_metrics = evaluate_uq_calibration(
                 b_mean=b_pred_eval,
                 total_std=eval_out["total_std"],
@@ -627,11 +646,13 @@ def evaluate_tbnn_cases(
                 aleatoric_std=eval_out["aleatoric_std"],
                 b_ref=b_ref,
                 conformal_calibration=conformal_cal,
+                weighted_conformal=weighted_conf_case,
             )
             report["uq_calibration"] = uq_metrics
             all_tot_std.append(eval_out["total_std"])
             all_epi_std.append(eval_out["epistemic_std"])
             all_alea_std.append(eval_out["aleatoric_std"])
+            all_test_inv.append(ds.tensors[0])
 
             plot_uq_diagnostics(
                 b_ref=b_ref,
@@ -906,6 +927,20 @@ def evaluate_tbnn_cases(
         cat_tot = torch.cat(all_tot_std, dim=0)
         cat_epi = torch.cat(all_epi_std, dim=0)
         cat_alea = torch.cat(all_alea_std, dim=0)
+        weighted_conf_overall = (
+            evaluate_weighted_conformal_5dof(
+                b_mean_cal=cal_out["b_pred"],
+                total_std_cal=cal_out["total_std"],
+                b_ref_cal=cal_out["b_ref"],
+                b_mean_test=cat_pred,
+                total_std_test=cat_tot,
+                b_ref_test=cat_ref,
+                inv_cal=cal_inv,
+                inv_test=torch.cat(all_test_inv, dim=0),
+            )
+            if (cal_out is not None and all_test_inv)
+            else None
+        )
         overall["uq_calibration"] = evaluate_uq_calibration(
             b_mean=cat_pred,
             total_std=cat_tot,
@@ -913,6 +948,7 @@ def evaluate_tbnn_cases(
             aleatoric_std=cat_alea,
             b_ref=cat_ref,
             conformal_calibration=conformal_cal,
+            weighted_conformal=weighted_conf_overall,
         )
         plot_uq_reliability_diagram(
             reliability_curve=overall["uq_calibration"]["reliability_curve"],
@@ -1340,9 +1376,15 @@ def train_tbnn(
                 conf_str = ""
                 if "conformal_uq" in uq:
                     cuq = uq["conformal_uq"]
+                    w_str = ""
+                    if "conformal_coverage_weighted" in cuq:
+                        w_str = (
+                            f", W-95%: {cuq['conformal_coverage_weighted']:.1%}, "
+                            f"MPIW: {cuq['conformal_mpiw']:.4f}"
+                        )
                     conf_str = (
                         f" | Conformal 68/95%: {cuq['coverage_68pct']:.1%}/{cuq['coverage_95pct']:.1%} "
-                        f"(ECE: {cuq['calibration_ece']:.3f}, q95/z95: {cuq['q95_scale_vs_gaussian']:.2f}x)"
+                        f"(ECE: {cuq['calibration_ece']:.3f}, q95/z95: {cuq['q95_scale_vs_gaussian']:.2f}x{w_str})"
                     )
                 msg += (
                     f" | UQ 68/95%-cov: {uq['coverage_68pct']:.1%}/{uq['coverage_95pct']:.1%}, "

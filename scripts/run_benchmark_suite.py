@@ -43,6 +43,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Skip 2D DST-I a posteriori solves across suite entries.",
     )
+    parser.add_argument(
+        "--quick",
+        action="store_true",
+        help="Run in explicit smoke-test mode (fewer seeds/epochs; NOT for scientific claims).",
+    )
     return parser.parse_args(argv)
 
 
@@ -55,6 +60,7 @@ def main(argv: list[str] | None = None) -> None:
         seed_override=args.seed,
         epochs_override=args.epochs,
         disable_aposteriori=args.disable_aposteriori,
+        quick=args.quick,
     )
     print(json.dumps(summary["results"], indent=2))
 

@@ -165,6 +165,15 @@ def test_wu47_ensemble_uq_and_aposteriori_end_to_end_smoke(tmp_path: Path) -> No
     assert metrics is not None
     assert metrics["invariant_set"] == "wu47"
     assert "uq_calibration" in metrics["overall_test"]
+    uq_ov = metrics["overall_test"]["uq_calibration"]
+    for key in (
+        "conformal_coverage_unweighted",
+        "conformal_coverage_weighted",
+        "conformal_mpiw",
+    ):
+        assert key in uq_ov
+        assert np.isfinite(uq_ov[key])
+    assert uq_ov["conformal_mpiw"] > 0.0
     case_rep = metrics["cases"]["synthetic_duct_Re2000"]
     assert "aposteriori_secondary_flow" in case_rep
     assert (run_dir / "figures" / "uq_diagnostics_synthetic_duct_Re2000.png").exists()
@@ -274,3 +283,140 @@ def test_split_conformal_5dof_uq_calibration() -> None:
     assert 0.93 <= conf["coverage_95pct"] <= 0.97
     assert conf["calibration_ece"] < res["calibration_ece"]
     assert conf["q95_scale_vs_gaussian"] > 1.3
+
+
+def _make_sym_traceless_errors(raw_5: np.ndarray) -> np.ndarray:
+    """Embed 5 independent entries (b11, b22, b12, b13, b23) into Sym_0(R^3)."""
+    n = raw_5.shape[0]
+    b = np.zeros((n, 3, 3), dtype=np.float64)
+    b[:, 0, 0] = raw_5[:, 0]
+    b[:, 1, 1] = raw_5[:, 1]
+    b[:, 2, 2] = -(raw_5[:, 0] + raw_5[:, 1])
+    b[:, 0, 1] = b[:, 1, 0] = raw_5[:, 2]
+    b[:, 0, 2] = b[:, 2, 0] = raw_5[:, 3]
+    b[:, 1, 2] = b[:, 2, 1] = raw_5[:, 4]
+    return b
+
+
+def test_weighted_conformal_5dof_iid_recovers_standard_split_conformal() -> None:
+    """Under i.i.d. invariants (even with degenerate columns), weights -> uniform & match split-conformal."""
+    from src.physics.turbulence.conformal_uq import (
+        estimate_likelihood_ratio_weights,
+        evaluate_weighted_conformal_5dof,
+    )
+
+    rng = np.random.default_rng(101)
+    n_cal, n_test = 3000, 3000
+    # 5 invariants with 2 degenerate identically-zero columns (like lambda_3, lambda_4 in 2D shear)
+    inv_cal = np.zeros((n_cal, 5), dtype=np.float64)
+    inv_test = np.zeros((n_test, 5), dtype=np.float64)
+    inv_cal[:, [0, 1, 4]] = rng.normal(0.0, 1.0, size=(n_cal, 3))
+    inv_test[:, [0, 1, 4]] = rng.normal(0.0, 1.0, size=(n_test, 3))
+
+    w_info = estimate_likelihood_ratio_weights(inv_cal, inv_test)
+    assert np.isfinite(w_info["weights_cal"]).all()
+    assert np.isfinite(w_info["weights_test"]).all()
+    assert w_info["ess_ratio"] > 0.90
+    assert w_info["weight_std"] < 0.35
+
+    err_cal = _make_sym_traceless_errors(rng.standard_t(df=4, size=(n_cal, 5)) * 0.04)
+    err_test = _make_sym_traceless_errors(rng.standard_t(df=4, size=(n_test, 5)) * 0.04)
+    std_cal = np.full((n_cal, 3, 3), 0.04, dtype=np.float64)
+    std_test = np.full((n_test, 3, 3), 0.04, dtype=np.float64)
+
+    res = evaluate_weighted_conformal_5dof(
+        b_mean_cal=np.zeros_like(err_cal),
+        total_std_cal=std_cal,
+        b_ref_cal=err_cal,
+        b_mean_test=np.zeros_like(err_test),
+        total_std_test=std_test,
+        b_ref_test=err_test,
+        inv_cal=inv_cal,
+        inv_test=inv_test,
+        alpha=0.05,
+    )
+    assert np.isfinite(res["conformal_coverage_unweighted"])
+    assert np.isfinite(res["conformal_coverage_weighted"])
+    assert np.isfinite(res["conformal_mpiw"]) and res["conformal_mpiw"] > 0.0
+    assert 0.93 <= res["conformal_coverage_unweighted"] <= 0.97
+    assert 0.93 <= res["conformal_coverage_weighted"] <= 0.97
+    assert abs(res["conformal_coverage_weighted"] - res["conformal_coverage_unweighted"]) < 0.015
+    assert (
+        abs(res["quantile_weighted_mean"] - res["quantile_unweighted"])
+        / max(res["quantile_unweighted"], 1e-12)
+        < 0.08
+    )
+
+
+def test_weighted_conformal_5dof_covariate_shift_recovers_nominal_coverage() -> None:
+    """Under synthetic covariate shift, weighted conformal restores ~1-alpha coverage without NaN."""
+    from src.physics.turbulence.conformal_uq import evaluate_weighted_conformal_5dof
+
+    rng = np.random.default_rng(2027)
+    n_cal, n_test = 5000, 3000
+
+    # Location shift along invariant 0: cal ~ N(0, I_5), test ~ N([1.5, 0, 0, 0, 0], I_5)
+    inv_cal = rng.normal(0.0, 1.0, size=(n_cal, 5))
+    inv_test = rng.normal(0.0, 1.0, size=(n_test, 5))
+    inv_test[:, 0] += 1.5
+
+    # Heteroscedastic true error grows strongly in the shifted region while predicted sigma is flat
+    scale_cal = 0.03 * (1.0 + 1.5 * np.log1p(np.exp(inv_cal[:, 0])))
+    scale_test = 0.03 * (1.0 + 1.5 * np.log1p(np.exp(inv_test[:, 0])))
+    err_cal = _make_sym_traceless_errors(
+        rng.normal(0.0, 1.0, size=(n_cal, 5)) * scale_cal[:, None]
+    )
+    err_test = _make_sym_traceless_errors(
+        rng.normal(0.0, 1.0, size=(n_test, 5)) * scale_test[:, None]
+    )
+    std_cal = np.full((n_cal, 3, 3), 0.05, dtype=np.float64)
+    std_test = np.full((n_test, 3, 3), 0.05, dtype=np.float64)
+
+    res = evaluate_weighted_conformal_5dof(
+        b_mean_cal=np.zeros_like(err_cal),
+        total_std_cal=std_cal,
+        b_ref_cal=err_cal,
+        b_mean_test=np.zeros_like(err_test),
+        total_std_test=std_test,
+        b_ref_test=err_test,
+        inv_cal=inv_cal,
+        inv_test=inv_test,
+        alpha=0.05,
+    )
+    cov_u = res["conformal_coverage_unweighted"]
+    cov_w = res["conformal_coverage_weighted"]
+    assert np.isfinite(cov_u) and np.isfinite(cov_w)
+    assert np.isfinite(res["conformal_mpiw"]) and res["conformal_mpiw"] > 0.0
+    assert np.isfinite(res["weight_ess"]) and res["weight_ess_ratio"] < 0.75
+
+    # Standard split-conformal undercovers substantially under shift; weighted restores ~0.95
+    assert cov_u < 0.86
+    assert 0.91 <= cov_w <= 0.99
+    assert abs(cov_w - 0.95) < abs(cov_u - 0.95)
+    assert res["conformal_mpiw"] > res["conformal_mpiw_unweighted"]
+
+    # Also verify pure scale/variance covariate shift (tests quadratic [x, x^2] density-ratio terms)
+    inv_cal_s = rng.normal(0.0, 1.0, size=(4000, 5))
+    inv_test_s = rng.normal(0.0, 1.6, size=(2500, 5))
+    r_cal = 0.02 * (1.0 + 0.6 * np.sum(inv_cal_s**2, axis=1))
+    r_test = 0.02 * (1.0 + 0.6 * np.sum(inv_test_s**2, axis=1))
+    res_scale = evaluate_weighted_conformal_5dof(
+        b_mean_cal=np.zeros((4000, 3, 3), dtype=np.float64),
+        total_std_cal=np.full((4000, 3, 3), 0.05, dtype=np.float64),
+        b_ref_cal=_make_sym_traceless_errors(
+            rng.normal(0.0, 1.0, size=(4000, 5)) * r_cal[:, None]
+        ),
+        b_mean_test=np.zeros((2500, 3, 3), dtype=np.float64),
+        total_std_test=np.full((2500, 3, 3), 0.05, dtype=np.float64),
+        b_ref_test=_make_sym_traceless_errors(
+            rng.normal(0.0, 1.0, size=(2500, 5)) * r_test[:, None]
+        ),
+        inv_cal=inv_cal_s,
+        inv_test=inv_test_s,
+        alpha=0.05,
+    )
+    assert np.isfinite(res_scale["conformal_coverage_weighted"])
+    assert np.isfinite(res_scale["conformal_mpiw"]) and res_scale["conformal_mpiw"] > 0.0
+    assert abs(res_scale["conformal_coverage_weighted"] - 0.95) < abs(
+        res_scale["conformal_coverage_unweighted"] - 0.95
+    )
