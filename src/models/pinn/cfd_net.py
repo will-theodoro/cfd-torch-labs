@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import math
+from typing import TYPE_CHECKING
 
 import torch
 from torch import nn
 
-from src.pipelines.pinn_config import ExperimentConfig
+if TYPE_CHECKING:
+    from src.pipelines.pinn_config import ExperimentConfig
 
 SMOOTH_ACTIVATIONS: dict[str, type[nn.Module]] = {
     "tanh": nn.Tanh,

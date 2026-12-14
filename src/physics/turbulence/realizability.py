@@ -241,6 +241,85 @@ def project_realizable(b_tensor: torch.Tensor, eps: float = 1.0e-9) -> torch.Ten
     return b_dev * alpha.unsqueeze(-1).unsqueeze(-1)
 
 
+def soft_lumley_realizable_map(
+    b_tensor: torch.Tensor,
+    mode: str = "tanh",
+    eps: float = 1.0e-12,
+    smooth_beta: float | None = 20.0,
+) -> torch.Tensor:
+    """Smooth O(3)-equivariant hard realizability map into the open Lumley triangle.
+
+    Symmetrizes ``b_tensor``, removes residual trace, evaluates ordered eigenvalues
+    ``lambda_1 >= lambda_2 >= lambda_3`` via :func:`anisotropy_eigenvalues_analytical`,
+    computes the Lumley radial factor ``r >= max(3 * max(-lambda_3, 0), 1.5 * max(lambda_1, 0))``
+    (optionally smoothed with a zero-anchored LogSumExp upper bound), and applies an isotropic
+    contraction ``b_real = alpha(r) * b_dev`` with ``alpha(r) = phi(r) / r`` satisfying
+    ``lim_{r -> 0} alpha(r) = 1`` and ``alpha'(0) = 0``.
+
+    Args:
+        b_tensor: Input anisotropy tensor of shape ``(..., 3, 3)``.
+        mode: Radial squashing profile ``phi(r)``:
+            - ``"tanh"``: ``phi(r) = tanh(r)``, ``alpha(r) = tanh(r) / r``.
+            - ``"rational"``: ``phi(r) = r / sqrt(1 + r^2)``, ``alpha(r) = 1 / sqrt(1 + r^2)``.
+        eps: Non-negative numerical safeguard floor (default ``1e-12``).
+        smooth_beta: Positive sharpness parameter for the zero-anchored LogSumExp upper bound
+            ``r = (1 / beta) * log(exp(beta * a) + exp(beta * c) - 1)`` over
+            ``a = 3 * max(-lambda_3, 0)`` and ``c = 1.5 * max(lambda_1, 0)``. Preserves
+            ``r >= max(a, c)`` everywhere and ``r(0) = 0`` while removing the non-smooth
+            ``max(a, c)`` corner at the 1C/2C boundary. Set to ``None`` for exact ``max(a, c)``.
+
+    Returns:
+        Strictly Lumley-realizable symmetric traceless tensor of shape ``(..., 3, 3)`` with
+        the same dtype and device as ``b_tensor``.
+    """
+    if mode not in ("tanh", "rational"):
+        raise ValueError(f"Unsupported mode {mode!r}. Choose from ('tanh', 'rational').")
+    if eps < 0.0:
+        raise ValueError(f"eps must be >= 0, got {eps}")
+    if smooth_beta is not None and smooth_beta <= 0.0:
+        raise ValueError(f"smooth_beta must be > 0 or None, got {smooth_beta}")
+
+    orig_dtype = b_tensor.dtype
+    work_dtype = torch.float32 if b_tensor.device.type == "mps" else torch.float64
+    b_work = b_tensor.to(work_dtype)
+
+    # Symmetrize and remove residual trace in high precision to preserve O(3) equivariance
+    b_sym = 0.5 * (b_work + b_work.transpose(-1, -2))
+    eye = torch.eye(3, device=b_work.device, dtype=work_dtype)
+    tr_b = torch.diagonal(b_sym, dim1=-2, dim2=-1).sum(dim=-1, keepdim=True).unsqueeze(-1)
+    b_dev = b_sym - (tr_b / 3.0) * eye
+
+    # Ordered eigenvalues lambda_1 >= lambda_2 >= lambda_3 (tr = 0 => lambda_1 >= 0 >= lambda_3)
+    eigs = anisotropy_eigenvalues_analytical(b_dev)
+    a = 3.0 * torch.relu(-eigs[..., 2])
+    c = 1.5 * torch.relu(eigs[..., 0])
+
+    if smooth_beta is not None:
+        beta = float(smooth_beta)
+        # Zero-anchored shift-stabilized LogSumExp: (1/beta) * log(exp(beta*a) + exp(beta*c) - 1)
+        # Satisfies r(0, 0) = 0 and r(a, c) >= max(a, c) for all a, c >= 0 without overflow.
+        m = torch.maximum(a, c).detach()
+        u = torch.expm1(beta * (a - m)) + torch.expm1(beta * (c - m)) - torch.expm1(-beta * m)
+        r = m + torch.log1p(u) / beta
+    else:
+        r = torch.maximum(a, c)
+
+    if mode == "tanh":
+        small_thresh = max(1.0e-3 if work_dtype == torch.float64 else 1.0e-2, float(eps))
+        is_small = r < small_thresh
+        r_safe = torch.where(is_small, torch.ones_like(r), r)
+        r2 = r * r
+        # 6th-order even Taylor expansion: matches tanh(r)/r and derivatives to < 1e-19 at 1e-3
+        alpha_small = 1.0 - r2 / 3.0 + (2.0 / 15.0) * (r2 * r2)
+        alpha_large = torch.tanh(r_safe) / r_safe
+        alpha = torch.where(is_small, alpha_small, alpha_large)
+    else:
+        alpha = 1.0 / torch.hypot(torch.ones_like(r), r)
+
+    b_real = b_dev * alpha.unsqueeze(-1).unsqueeze(-1)
+    return b_real.to(orig_dtype)
+
+
 def barycentric_coordinates(b_tensor: torch.Tensor) -> torch.Tensor:
     """Compute Banerjee et al. (2007) barycentric coordinates (C_1c, C_2c, C_3c).
 

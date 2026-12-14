@@ -1,6 +1,11 @@
 """Chronological TBNN turbulence closure family (Gen 0 -> Gen 5)."""
 
-from src.models.turbulence.base import BaseTBNN, BoussinesqBaseline, _make_activation
+from src.models.turbulence.base import (
+    BaseTBNN,
+    BoussinesqBaseline,
+    RealizabilityMode,
+    _make_activation,
+)
 from src.models.turbulence.ling2016 import LingTBNN
 from src.models.turbulence.uq_ensemble import (
     DeepEnsembleTBNN,
@@ -16,6 +21,7 @@ __all__ = [
     "DeepEnsembleTBNN",
     "HeteroscedasticTBNN",
     "LingTBNN",
+    "RealizabilityMode",
     "ResidualTBNN",
     "TBNNUncertaintyPrediction",
     "Wu2019OptimalNutTBNN",
