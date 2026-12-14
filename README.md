@@ -12,7 +12,7 @@
 Combines 2D Navier–Stokes **PINNs** (Ghia 1982: `1.07%` rel. $L_2$) and the evolution of **$SO(3)$-equivariant TBNN** turbulence closures from Ling et al. (2016) to Wu et al. (2018/2019), Deep Ensemble + split-conformal UQ, OpenFOAM export, and 2D *a posteriori* secondary-flow RANS validation.
 
 <p align="center">
-  <img src="docs/assets/figures/tbnn_aposteriori_secondary_flow.png" alt="Real McConkey/Pinelli 96x96 stretched-mesh square-duct Re=2000 secondary flow: Real DNS u_ref, DNS-b_ref Driven, Linear Boussinesq, and Wu (2018) 47-invariant Deep Ensemble TBNN" width="100%">
+  <img src="https://will-theodoro.github.io/cfd-torch-labs/assets/figures/tbnn_aposteriori_secondary_flow.png" alt="Real McConkey/Pinelli 96x96 stretched-mesh square-duct Re=2000 secondary flow: Real DNS u_ref, DNS-b_ref Driven, Linear Boussinesq, and Wu (2018) 47-invariant Deep Ensemble TBNN" width="100%">
   <br>
   <em><b>Real McConkey et al. (2021) / Pinelli (2010) square-duct DNS (unseen Re = 2000, 96×96 wall-stretched cross-section):</b> 4-panel a posteriori comparison of (1) real DNS secondary velocity <code>u_ref</code> (peak 0.0098), (2) our 2D stretched-mesh solver driven by DNS <code>b_ref</code> and <code>k_ref</code> (9.29% rel-L2, r = 0.9986), (3) linear Boussinesq / k-ω SST (V = W = 0, 100% error), and (4) bootstrapped Wu (2018) 47-invariant Deep Ensemble TBNN using RANS k (recovers the 8 corner vortices with r = 0.8456, 66.9% rel-L2, ~45% peak overshoot, and residual core artifacts reflecting RANS k discrepancy and 2nd-derivative amplification).</em>
 </p>
@@ -21,7 +21,7 @@ Combines 2D Navier–Stokes **PINNs** (Ghia 1982: `1.07%` rel. $L_2$) and the ev
 
 ## 2-Command Quickstart
 
-Works on **Windows**, **Linux**, and **macOS** via [uv](https://docs.astral.sh/uv/) or standard `pip install -e .`:
+Works on **Windows**, **Linux**, and **macOS** via [uv](https://docs.astral.sh/uv/) or standard `pip install -e .` (for an ultra-fast lightweight clone without historical blobs, use `git clone --filter=blob:none https://github.com/will-theodoro/cfd-torch-labs.git`):
 
 ```bash
 uv sync --group dev                    # Or: pip install -e .
@@ -89,10 +89,10 @@ Two-stage optimization (**Adam + CosineAnnealingLR → L-BFGS `strong_wolfe`**) 
 <details>
 <summary><b>View Track 1 Visual Validation (Ghia 1982 Centerlines &amp; 2×2 CFD Dashboard)</b></summary>
 <p align="center">
-  <img src="docs/assets/figures/pinn_ghia1982_validation.png" alt="Ghia et al. 1982 centerline velocity validation" width="96%">
+  <img src="https://will-theodoro.github.io/cfd-torch-labs/assets/figures/pinn_ghia1982_validation.png" alt="Ghia et al. 1982 centerline velocity validation" width="96%">
 </p>
 <p align="center">
-  <img src="docs/assets/figures/pinn_cavity_dashboard.png" alt="2x2 CFD diagnostic dashboard: streamlines, pressure, vorticity, PDE residual" width="92%">
+  <img src="https://will-theodoro.github.io/cfd-torch-labs/assets/figures/pinn_cavity_dashboard.png" alt="2x2 CFD diagnostic dashboard: streamlines, pressure, vorticity, PDE residual" width="92%">
 </p>
 </details>
 
@@ -149,11 +149,11 @@ Strict cross-geometry generalization split (`configs/turbulence/suites/leave_geo
 <details>
 <summary><b>View Track 2 Visual Diagnostics (Real Stretched-Mesh DNS A Posteriori, 5-DoF Reliability Diagram &amp; Lumley Barycentric Map)</b></summary>
 <p align="center">
-  <img src="docs/assets/figures/tbnn_aposteriori_secondary_flow.png" alt="A posteriori stretched-mesh 96x96 McConkey Re=2000 square-duct secondary flow: Real DNS u_ref vs DNS-b_ref Driven vs Boussinesq vs TBNN" width="98%">
+  <img src="https://will-theodoro.github.io/cfd-torch-labs/assets/figures/tbnn_aposteriori_secondary_flow.png" alt="A posteriori stretched-mesh 96x96 McConkey Re=2000 square-duct secondary flow: Real DNS u_ref vs DNS-b_ref Driven vs Boussinesq vs TBNN" width="98%">
 </p>
 <p align="center">
-  <img src="docs/assets/figures/tbnn_uq_reliability_diagram.png" alt="5-DoF predictive uncertainty reliability diagram and Expected Calibration Error (ECE)" width="46%">
-  <img src="docs/assets/figures/tbnn_barycentric_map.png" alt="Lumley/Banerjee barycentric anisotropy triangle" width="46%">
+  <img src="https://will-theodoro.github.io/cfd-torch-labs/assets/figures/tbnn_uq_reliability_diagram.png" alt="5-DoF predictive uncertainty reliability diagram and Expected Calibration Error (ECE)" width="46%">
+  <img src="https://will-theodoro.github.io/cfd-torch-labs/assets/figures/tbnn_barycentric_map.png" alt="Lumley/Banerjee barycentric anisotropy triangle" width="46%">
 </p>
 </details>
 
@@ -276,7 +276,7 @@ cfd-torch-labs/
 │   ├── run_benchmark_suite.py                # One-command multi-generation reproduction
 │   └── benchmark_gpu.py                      # CPU/CUDA throughput benchmark
 ├── tests/                                    # 126 tests (124 CPU + 2 CUDA) in physics/, models/, solvers/, utils/, integration/
-├── docs/                                     # Bilingual EN/PT-BR KaTeX mindmaps, conceptual guides & showcase figures
+├── docs/                                     # Reproducibility guide & EN/PT-BR Markdown sources (static KaTeX site & figures on gh-pages)
 └── run.py                                    # Unified CLI (`--list-methods`, `--method pinn|tbnn`)
 ```
 
