@@ -229,7 +229,7 @@ cfd-torch-labs/
 │   │   ├── pinn/                             # CFDNet (MLP, Modified MLP, Fourier features)
 │   │   └── turbulence/                       # base (Gen 0), ling2016 (Gen 1), wu2018_residual & uq_ensemble (Gen 2)
 │   ├── solvers/duct_secondary_rans.py        # PyTorch spectral DST-I a posteriori duct secondary-flow solver
-│   ├── pipelines/                            # pinn_config/evaluation, tbnn_config/runner, benchmark_suite
+│   ├── pipelines/                            # pinn_config/runner/evaluation, tbnn_config/runner, benchmark_suite
 │   ├── io/openfoam.py                        # Cross-platform OpenFOAM ASCII field reader/writer + optional Rust bridge
 │   ├── benchmarks/                           # Ghia et al. (1982) & duct anisotropy / 5-DoF UQ calibration metrics
 │   ├── data/                                 # pinn_sampler.py & turbulence_dataset.py (synthetic + McConkey .npz)

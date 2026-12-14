@@ -10,10 +10,9 @@ import pytest
 import torch
 
 import run as unified_runner
-from eval_tbnn import main as eval_tbnn_main
 from src.core.registry import METHOD_REGISTRY, MODEL_REGISTRY
 from src.data.turbulence_dataset import generate_synthetic_square_duct_case, load_npz_case
-from src.models.tbnn import LingTBNN, ResidualTBNN
+from src.models.turbulence import LingTBNN, ResidualTBNN
 from src.physics.turbulence.kinematics import (
     decompose_velocity_gradient,
     nondimensionalize_strain_rotation,
@@ -22,8 +21,8 @@ from src.physics.turbulence.pope_basis import (
     compute_pope_invariants,
     compute_pope_tensor_basis,
 )
-from src.tbnn_config import tbnn_config_from_dict
-from src.tbnn_pipeline import train_tbnn
+from src.pipelines.tbnn_config import tbnn_config_from_dict
+from src.pipelines.tbnn_runner import train_tbnn
 
 
 def test_registries_expose_pinn_and_tbnn() -> None:
@@ -120,10 +119,12 @@ def test_tbnn_end_to_end_smoke(tmp_path: Path, model_name: str) -> None:
     assert (run_dir / "figures" / "anisotropy_parity.png").exists()
     assert (run_dir / "figures" / "training_history.png").exists()
 
-    # Re-evaluate standalone via eval_tbnn.py CLI
+    # Re-evaluate standalone via unified run.py --method tbnn --checkpoint CLI
     eval_dir = tmp_path / f"{model_name}_eval"
-    eval_tbnn_main(
+    unified_runner.main(
         [
+            "--method",
+            "tbnn",
             "--checkpoint",
             str(run_dir / "checkpoints" / "best.pt"),
             "--output-dir",

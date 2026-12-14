@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from src.data.dataset import (
+from src.data.pinn_sampler import (
     make_evaluation_grid,
     sample_boundary_points,
     sample_collocation_points,

@@ -21,12 +21,11 @@ import numpy as np
 import pytest
 import torch
 
-from scripts.export_tbnn_openfoam import OpenFOAMTBNNWrapper
+from scripts.openfoam.export_tbnn_openfoam import OpenFOAMTBNNWrapper
 from src.benchmarks.duct_anisotropy import evaluate_uq_calibration
-from src.config import config_from_dict
 from src.data.turbulence_dataset import generate_synthetic_square_duct_case, prepare_tbnn_features
 from src.models.pinn import CFDNet
-from src.models.tbnn_uq import DeepEnsembleTBNN
+from src.models.turbulence.uq_ensemble import DeepEnsembleTBNN
 from src.physics.navier_stokes import predict_velocity_pressure
 from src.physics.turbulence.kinematics import (
     compute_boussinesq_anisotropy,
@@ -42,20 +41,20 @@ from src.physics.turbulence.wu2018_invariants import (
     nondimensionalize_pressure_tke_gradients,
     vector_to_antisymmetric,
 )
-from src.solvers.duct_secondary_rans import (
-    evaluate_aposteriori_duct_flow,
-    solve_duct_secondary_flow,
-)
-from src.tbnn_config import tbnn_config_from_dict
-from src.tbnn_pipeline import (
+from src.pipelines.pinn_config import config_from_dict
+from src.pipelines.pinn_runner import compute_total_loss, train_pinn
+from src.pipelines.tbnn_config import tbnn_config_from_dict
+from src.pipelines.tbnn_runner import (
     CoupledDuctClosureContext,
     _load_split_cases,
     _make_coupled_duct_closure,
     build_tbnn_model,
     train_tbnn,
 )
-from train import compute_total_loss
-from train import train as train_pinn
+from src.solvers.duct_secondary_rans import (
+    evaluate_aposteriori_duct_flow,
+    solve_duct_secondary_flow,
+)
 
 
 def test_c2b_boussinesq_exact_and_effective_nut_scaling_in_float64() -> None:
@@ -209,7 +208,7 @@ def test_a2_adam_best_state_reproduces_exact_best_loss(tmp_path: Path) -> None:
     saved_best_loss = float(ckpt["best_loss"])
 
     # Recreate exact initial fixed collocation points and check loaded best weights match best_loss
-    from src.data.dataset import sample_boundary_points, sample_collocation_points
+    from src.data.pinn_sampler import sample_boundary_points, sample_collocation_points
     from src.utils.reproducibility import set_seed
 
     set_seed(cfg.seed, deterministic=True)
@@ -422,8 +421,8 @@ def test_pinn_primitive_respects_create_graph_false() -> None:
 def test_kaggle_cli_v2_auth_and_mcconkey_csv_pair_ingestion(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from scripts.download_kaggle_dataset import has_kaggle_cli_auth
-    from scripts.prepare_mcconkey_duct import convert_mcconkey_csv_pair
+    from scripts.data.download_kaggle_dataset import has_kaggle_cli_auth
+    from scripts.data.prepare_mcconkey_duct import convert_mcconkey_csv_pair
     from src.data.turbulence_dataset import load_npz_case
 
     cfg_dir = tmp_path / "kaggle_v2"

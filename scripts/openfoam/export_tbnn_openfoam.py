@@ -8,7 +8,7 @@ Produces self-contained deployment artifacts with zero Python runtime dependency
      ready for native C/C++ or Rust (PyO3/tract/ndarray) inference engines.
 
 Usage (identical on Windows, Linux, and macOS):
-  uv run python scripts/export_tbnn_openfoam.py --checkpoint outputs/runs/.../checkpoints/best.pt
+  uv run python scripts/openfoam/export_tbnn_openfoam.py --checkpoint outputs/runs/.../checkpoints/best.pt
 """
 
 from __future__ import annotations
@@ -41,8 +41,8 @@ from src.physics.turbulence.wu2018_invariants import (  # noqa: E402
     compute_wu2018_invariants,
     nondimensionalize_pressure_tke_gradients,
 )
-from src.tbnn_config import TBNNExperimentConfig, tbnn_config_from_dict  # noqa: E402
-from src.tbnn_pipeline import build_tbnn_model  # noqa: E402
+from src.pipelines.tbnn_config import TBNNExperimentConfig, tbnn_config_from_dict  # noqa: E402
+from src.pipelines.tbnn_runner import build_tbnn_model  # noqa: E402
 
 
 class OpenFOAMTBNNWrapper(nn.Module):

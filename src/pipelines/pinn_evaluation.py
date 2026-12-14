@@ -16,8 +16,10 @@ from src.benchmarks.ghia1982 import (
     locate_primary_vortex,
 )
 from src.data.pinn_sampler import make_evaluation_grid, sample_boundary_points
+from src.models.pinn import build_model
 from src.physics.navier_stokes import compute_navier_stokes_2d, predict_velocity_pressure
-from src.pipelines.pinn_config import ExperimentConfig
+from src.pipelines.pinn_config import ExperimentConfig, config_from_dict, load_config
+from src.utils.reproducibility import resolve_device, resolve_dtype
 from src.utils.visualization import (
     export_vtk_structured_points,
     plot_cfd_dashboard,
@@ -245,3 +247,50 @@ def evaluate_experiment(
 
     (out_dir / "metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
     return metrics
+
+
+def evaluate_pinn_checkpoint(
+    checkpoint_path: str | Path,
+    config_path: str | Path | None = None,
+    device_str: str = "auto",
+    output_dir: str | Path | None = None,
+    grid_size: int | None = None,
+) -> dict[str, Any]:
+    """Load a saved PINN checkpoint and evaluate it against PDE residuals and Ghia (1982)."""
+    ckpt_path = Path(checkpoint_path)
+    if not ckpt_path.exists():
+        raise FileNotFoundError(f"Checkpoint not found: {ckpt_path}")
+
+    device = resolve_device(device_str)
+    payload = torch.load(ckpt_path, map_location=device, weights_only=True)
+
+    if config_path is not None:
+        cfg = load_config(config_path)
+    elif "config" in payload:
+        cfg = config_from_dict(payload["config"])
+    else:
+        raise ValueError("No configuration found in checkpoint; pass config_path explicitly.")
+
+    if grid_size is not None:
+        cfg.evaluation.grid_size = grid_size
+
+    dtype = resolve_dtype(cfg.training.dtype)
+    model = build_model(cfg).to(device=device, dtype=dtype)
+    model.load_state_dict(payload["model_state_dict"])
+    model.eval()
+
+    if output_dir is not None:
+        out_dir = Path(output_dir)
+    elif ckpt_path.parent.name == "checkpoints":
+        out_dir = ckpt_path.parent.parent
+    else:
+        out_dir = ckpt_path.parent
+
+    print(f"[cfd-torch-labs] Evaluating checkpoint: {ckpt_path} on {device}")
+    return evaluate_experiment(
+        model=model,
+        cfg=cfg,
+        run_dir=out_dir,
+        device=device,
+        dtype=dtype,
+    )

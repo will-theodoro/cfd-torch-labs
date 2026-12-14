@@ -8,7 +8,7 @@ evaluates a trained TBNN checkpoint, and writes native OpenFOAM ASCII output fie
   - ``nut_tbnn`` (volScalarField, effective eddy viscosity max(-g^(1), 0) * k^2 / epsilon)
 
 Usage (identical on Windows, Linux, and macOS):
-  uv run python scripts/predict_openfoam_case.py --checkpoint outputs/runs/.../checkpoints/best.pt --time-dir case/1000
+  uv run python scripts/openfoam/predict_openfoam_case.py --checkpoint outputs/runs/.../checkpoints/best.pt --time-dir case/1000
 """
 
 from __future__ import annotations
@@ -48,8 +48,8 @@ from src.physics.turbulence.wu2018_invariants import (  # noqa: E402
     compute_wu2018_invariants,
     nondimensionalize_pressure_tke_gradients,
 )
-from src.tbnn_config import tbnn_config_from_dict  # noqa: E402
-from src.tbnn_pipeline import build_tbnn_model  # noqa: E402
+from src.pipelines.tbnn_config import tbnn_config_from_dict  # noqa: E402
+from src.pipelines.tbnn_runner import build_tbnn_model  # noqa: E402
 from src.utils.reproducibility import resolve_device, resolve_dtype  # noqa: E402
 
 

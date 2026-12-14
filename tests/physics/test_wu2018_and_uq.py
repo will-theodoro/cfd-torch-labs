@@ -8,10 +8,10 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from scripts.prepare_mcconkey_duct import convert_csv_case, convert_npy_case
+from scripts.data.prepare_mcconkey_duct import convert_csv_case, convert_npy_case
 from src.core.registry import MODEL_REGISTRY
 from src.data.turbulence_dataset import generate_synthetic_square_duct_case, load_npz_case
-from src.models.tbnn_uq import DeepEnsembleTBNN, HeteroscedasticTBNN
+from src.models.turbulence.uq_ensemble import DeepEnsembleTBNN, HeteroscedasticTBNN
 from src.physics.turbulence.kinematics import decompose_velocity_gradient
 from src.physics.turbulence.pope_basis import compute_pope_invariants, compute_pope_tensor_basis
 from src.physics.turbulence.realizability import reynolds_stress_from_anisotropy
@@ -21,8 +21,8 @@ from src.physics.turbulence.wu2018_invariants import (
     nondimensionalize_pressure_tke_gradients,
     vector_to_antisymmetric,
 )
-from src.tbnn_config import tbnn_config_from_dict
-from src.tbnn_pipeline import train_tbnn
+from src.pipelines.tbnn_config import tbnn_config_from_dict
+from src.pipelines.tbnn_runner import train_tbnn
 
 
 def _random_so3(n: int, seed: int = 0) -> torch.Tensor:
