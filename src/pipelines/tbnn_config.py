@@ -139,6 +139,7 @@ class TBNNTrainingConfig:
     lambda_b_perp: float = 1.0  # Wu (2019) orthogonal-anisotropy head loss weight
     balance_geometries: bool = False  # Inverse-geometry-frequency WeightedRandomSampler
     ensemble_bootstrap: bool = True  # Independent per-member bootstrap sampling for Deep Ensembles
+    preload_to_device: bool | None = None  # None=auto VRAM-safe preload, True/False=explicit override
     grad_clip: float | None = 5.0
     enforce_realizability_eval: bool = True
     run_aposteriori_solver: bool = True

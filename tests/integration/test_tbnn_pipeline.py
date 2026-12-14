@@ -143,3 +143,39 @@ def test_unified_runner_list_methods(capsys: pytest.CaptureFixture[str]) -> None
     assert "pinn" in captured
     assert "tbnn" in captured
     assert "ling_tbnn" in captured
+
+
+def test_preload_policy_and_val_epoch_parity() -> None:
+    """Verify VRAM preload guard (CPU-safe) and exact parity of _evaluate_val_epoch."""
+    from src.models.turbulence import LingTBNN
+    from src.physics.turbulence.realizability import realizability_violation_rate
+    from src.pipelines.tbnn_runner import (
+        _evaluate_val_epoch,
+        _predict_dataset,
+        _should_preload_to_device,
+    )
+
+    dummy = (torch.zeros((32, 5)), torch.zeros((32, 10, 3, 3)))
+    assert _should_preload_to_device(dummy, torch.device("cpu"), override=None) is False
+    assert _should_preload_to_device(dummy, torch.device("cpu"), override=True) is False
+    assert _should_preload_to_device(dummy, torch.device("cuda"), override=False) is False
+    assert _should_preload_to_device(dummy, torch.device("cuda"), override=True) is True
+
+    torch.manual_seed(7)
+    model = LingTBNN(n_invariants=5, n_basis=10, hidden_dim=16, num_layers=2).double()
+    inv = torch.randn((128, 5), dtype=torch.float64)
+    bas = torch.randn((128, 10, 3, 3), dtype=torch.float64)
+    bas = 0.5 * (bas + bas.transpose(-1, -2))
+    b_ref = torch.randn((128, 3, 3), dtype=torch.float64)
+    k = torch.ones((128,), dtype=torch.float64)
+    ds = torch.utils.data.TensorDataset(inv, bas, b_ref, k)
+
+    ref_out = _predict_dataset(model, ds, device=torch.device("cpu"), enforce_realizability=False)
+    ref_mse = float(torch.mean((ref_out["b_pred"] - ref_out["b_ref"]) ** 2).item())
+    ref_viol = realizability_violation_rate(ref_out["b_pred"])
+
+    fast_mse, fast_viol = _evaluate_val_epoch(
+        model, inv, bas, b_ref, device=torch.device("cpu"), batch_size=32
+    )
+    assert abs(fast_mse - ref_mse) < 1e-12
+    assert abs(fast_viol - ref_viol) < 1e-12

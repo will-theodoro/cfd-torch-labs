@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import csv
 import json
 import time
@@ -49,6 +48,7 @@ from src.physics.turbulence.pope_basis import (
     normalize_invariants,
 )
 from src.physics.turbulence.realizability import (
+    is_realizable,
     project_realizable,
     realizability_penalty_loss,
     realizability_violation_rate,
@@ -271,6 +271,73 @@ def _load_split_cases(
     return train_cases, val_cases, test_cases
 
 
+def _should_preload_to_device(
+    tensors: tuple[torch.Tensor, ...],
+    device: torch.device,
+    override: bool | None = None,
+) -> bool:
+    """Decide safely whether training/validation tensors should reside permanently on ``device``.
+
+    On CPU tensors are already resident in RAM (no transfer needed). On CUDA/MPS, auto mode
+    preloads whenever the combined tensor footprint fits comfortably inside available VRAM
+    (<= 50% of free CUDA memory and <= 2 GiB cap; <= 1 GiB cap on MPS).
+    """
+    if device.type == "cpu":
+        return False
+    if override is not None:
+        return bool(override)
+    total_bytes = sum(t.numel() * t.element_size() for t in tensors)
+    if device.type == "cuda":
+        try:
+            free_bytes, _ = torch.cuda.mem_get_info(device)
+        except Exception:
+            free_bytes = 2 * 1024**3
+        budget = min(int(free_bytes * 0.5), 2 * 1024**3)
+        return total_bytes <= budget
+    if device.type == "mps":
+        return total_bytes <= 1 * 1024**3
+    return False
+
+
+def _evaluate_val_epoch(
+    model: BaseTBNN,
+    val_inv: torch.Tensor,
+    val_basis: torch.Tensor,
+    val_b_ref: torch.Tensor,
+    device: torch.device,
+    batch_size: int = 16384,
+) -> tuple[float, float]:
+    """Compute validation MSE and raw realizability violation rate on ``device`` with 1 sync."""
+    model.eval()
+    n_total = val_inv.shape[0]
+    accum_dtype = torch.float32 if device.type == "mps" else torch.float64
+    sq_err_sum = torch.zeros((), device=device, dtype=accum_dtype)
+    valid_sum = torch.zeros((), device=device, dtype=accum_dtype)
+    already_on_dev = val_inv.device == device
+
+    with torch.no_grad():
+        for start in range(0, n_total, batch_size):
+            end = min(start + batch_size, n_total)
+            if already_on_dev:
+                inv_d = val_inv[start:end]
+                basis_d = val_basis[start:end]
+                b_ref_d = val_b_ref[start:end]
+            else:
+                inv_d = val_inv[start:end].to(device, non_blocking=True)
+                basis_d = val_basis[start:end].to(device, non_blocking=True)
+                b_ref_d = val_b_ref[start:end].to(device, non_blocking=True)
+            b_hat = model(inv_d, basis_d, enforce_realizability=False)
+            diff = b_hat - b_ref_d
+            sq_err_sum.add_(torch.sum(diff * diff, dtype=accum_dtype))
+            valid_sum.add_(torch.sum(is_realizable(b_hat), dtype=accum_dtype))
+
+    # Single host synchronization per epoch for both scalar validation metrics
+    sq_val, valid_val = torch.stack([sq_err_sum, valid_sum]).tolist()
+    val_mse = float(sq_val) / max(n_total * 9, 1)
+    val_real_viol = float(1.0 - valid_val / max(n_total, 1))
+    return val_mse, val_real_viol
+
+
 def _predict_dataset(
     model: BaseTBNN,
     dataset: TensorDataset,
@@ -328,10 +395,11 @@ def _compute_batch_loss(
             inv, basis, b_ref, beta=cfg.training.beta_nll
         )
         if cfg.training.lambda_realizability > 0.0:
-            real_pen = torch.stack([realizability_penalty_loss(p) for p in preds_list]).mean()
+            # Single batched eigvalsh over (M, B, 3, 3) — identical mean to per-member loop
+            real_pen = realizability_penalty_loss(torch.stack(preds_list, dim=0))
             loss = loss + cfg.training.lambda_realizability * real_pen
         if cfg.training.lambda_coeff_l2 > 0.0:
-            c_pen = torch.stack([torch.mean(c**2) for c in coeffs_list]).mean()
+            c_pen = torch.mean(torch.stack(coeffs_list, dim=0) ** 2)
             loss = loss + cfg.training.lambda_coeff_l2 * c_pen
         return loss
 
@@ -934,57 +1002,121 @@ def train_tbnn(
 
     history: list[dict[str, Any]] = []
     best_val_loss = float("inf")
-    best_state = copy.deepcopy(model.state_dict())
+    best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
     t_start = time.perf_counter()
 
     if trainable_params and cfg.training.epochs > 0:
         train_inv, train_basis, train_b_ref, _ = train_ds.tensors
+        val_inv, val_basis, val_b_ref, _ = val_ds.tensors
         n_train = train_inv.shape[0]
         batch_size = int(cfg.training.batch_size)
         use_geom_weights = cfg.training.balance_geometries and len({c.geometry for c in train_cases}) > 1
         sample_weights: torch.Tensor | None = (
             compute_geometry_sample_weights(train_cases) if use_geom_weights else None
         )
+
+        # Preload full train + val tensors onto GPU once when they safely fit in VRAM,
+        # eliminating per-batch CPU gather + H2D transfer overhead while preserving CPU fallback.
+        preload_tensors = _should_preload_to_device(
+            (train_inv, train_basis, train_b_ref, val_inv, val_basis, val_b_ref),
+            device=device,
+            override=cfg.training.preload_to_device,
+        )
+        if preload_tensors:
+            train_inv_d = train_inv.to(device=device, dtype=dtype).contiguous()
+            train_basis_d = train_basis.to(device=device, dtype=dtype).contiguous()
+            train_b_ref_d = train_b_ref.to(device=device, dtype=dtype).contiguous()
+            val_inv_d = val_inv.to(device=device, dtype=dtype).contiguous()
+            val_basis_d = val_basis.to(device=device, dtype=dtype).contiguous()
+            val_b_ref_d = val_b_ref.to(device=device, dtype=dtype).contiguous()
+            sample_weights_d = (
+                sample_weights.to(device=device, dtype=torch.float32)
+                if sample_weights is not None
+                else None
+            )
+            shuffle_dev = device
+        else:
+            train_inv_d, train_basis_d, train_b_ref_d = train_inv, train_basis, train_b_ref
+            val_inv_d, val_basis_d, val_b_ref_d = val_inv, val_basis, val_b_ref
+            sample_weights_d = sample_weights
+            shuffle_dev = torch.device("cpu")
+
+        # Dedicated deterministic RNG on the active shuffle device for seed reproducibility
+        shuffle_gen: torch.Generator | None = None
+        if shuffle_dev.type in ("cpu", "cuda"):
+            shuffle_gen = torch.Generator(device=shuffle_dev)
+            shuffle_gen.manual_seed(int(cfg.seed))
+
+        # Use PyTorch's CUDA fused AdamW kernel (1 launch vs O(num_params)) when supported
+        use_fused = device.type == "cuda" and all(
+            p.is_cuda and p.is_floating_point() for p in trainable_params
+        )
         optimizer = torch.optim.AdamW(
             trainable_params,
             lr=cfg.training.lr,
             weight_decay=cfg.training.weight_decay,
+            fused=use_fused,
         )
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
             optimizer,
             T_max=max(cfg.training.epochs, 1),
             eta_min=cfg.training.min_lr,
         )
+        metadata["preload_to_device"] = preload_tensors
+        metadata["fused_adamw"] = use_fused
 
         use_ensemble_bootstrap = isinstance(model, DeepEnsembleTBNN) and cfg.training.ensemble_bootstrap
+        accum_dtype = torch.float32 if device.type == "mps" else torch.float64
 
         for epoch in range(1, cfg.training.epochs + 1):
             model.train()
-            running_loss = 0.0
+            running_loss_t = torch.zeros((), device=device, dtype=accum_dtype)
             n_batches = 0
             if use_ensemble_bootstrap:
                 assert isinstance(model, DeepEnsembleTBNN)
-                if sample_weights is not None:
+                if sample_weights_d is not None:
                     member_perms = [
-                        torch.multinomial(sample_weights, num_samples=n_train, replacement=True)
+                        torch.multinomial(
+                            sample_weights_d,
+                            num_samples=n_train,
+                            replacement=True,
+                            generator=shuffle_gen,
+                        )
                         for _ in range(model.ensemble_size)
                     ]
                 else:
                     # Independent bootstrap + minibatch order per ensemble member (Lakshminarayanan 2017)
                     member_perms = [
-                        torch.randint(0, n_train, (n_train,))
+                        torch.randint(
+                            0,
+                            n_train,
+                            (n_train,),
+                            device=shuffle_dev,
+                            generator=shuffle_gen,
+                        )
                         for _ in range(model.ensemble_size)
                     ]
                 for start in range(0, n_train, batch_size):
-                    inv_list = [
-                        train_inv[p[start : start + batch_size]].to(device) for p in member_perms
-                    ]
-                    basis_list = [
-                        train_basis[p[start : start + batch_size]].to(device) for p in member_perms
-                    ]
-                    b_ref_list = [
-                        train_b_ref[p[start : start + batch_size]].to(device) for p in member_perms
-                    ]
+                    end = min(start + batch_size, n_train)
+                    if preload_tensors:
+                        inv_list = [train_inv_d[p[start:end]] for p in member_perms]
+                        basis_list = [train_basis_d[p[start:end]] for p in member_perms]
+                        b_ref_list = [train_b_ref_d[p[start:end]] for p in member_perms]
+                    else:
+                        inv_list = [
+                            train_inv_d[p[start:end]].to(device, non_blocking=True)
+                            for p in member_perms
+                        ]
+                        basis_list = [
+                            train_basis_d[p[start:end]].to(device, non_blocking=True)
+                            for p in member_perms
+                        ]
+                        b_ref_list = [
+                            train_b_ref_d[p[start:end]].to(device, non_blocking=True)
+                            for p in member_perms
+                        ]
 
                     optimizer.zero_grad(set_to_none=True)
                     loss = _compute_batch_loss(model, inv_list, basis_list, b_ref_list, cfg)
@@ -993,40 +1125,68 @@ def train_tbnn(
                         torch.nn.utils.clip_grad_norm_(trainable_params, cfg.training.grad_clip)
                     optimizer.step()
 
-                    running_loss += float(loss.detach().item())
+                    running_loss_t.add_(loss.detach().to(accum_dtype))
                     n_batches += 1
             else:
-                if sample_weights is not None:
-                    perm = torch.multinomial(sample_weights, num_samples=n_train, replacement=True)
+                if sample_weights_d is not None:
+                    perm = torch.multinomial(
+                        sample_weights_d,
+                        num_samples=n_train,
+                        replacement=True,
+                        generator=shuffle_gen,
+                    )
                 else:
-                    perm = torch.randperm(n_train)
+                    perm = torch.randperm(n_train, device=shuffle_dev, generator=shuffle_gen)
 
-                for start in range(0, n_train, batch_size):
-                    idx = perm[start : start + batch_size]
-                    inv_d = train_inv[idx].to(device)
-                    basis_d = train_basis[idx].to(device)
-                    b_ref_d = train_b_ref[idx].to(device)
+                if preload_tensors:
+                    # Single epoch-level gather on GPU -> zero-copy contiguous slicing per mini-batch
+                    inv_ep = train_inv_d[perm]
+                    basis_ep = train_basis_d[perm]
+                    b_ref_ep = train_b_ref_d[perm]
+                    for start in range(0, n_train, batch_size):
+                        end = min(start + batch_size, n_train)
+                        optimizer.zero_grad(set_to_none=True)
+                        loss = _compute_batch_loss(
+                            model,
+                            inv_ep[start:end],
+                            basis_ep[start:end],
+                            b_ref_ep[start:end],
+                            cfg,
+                        )
+                        loss.backward()
+                        if cfg.training.grad_clip is not None:
+                            torch.nn.utils.clip_grad_norm_(trainable_params, cfg.training.grad_clip)
+                        optimizer.step()
 
-                    optimizer.zero_grad(set_to_none=True)
-                    loss = _compute_batch_loss(model, inv_d, basis_d, b_ref_d, cfg)
-                    loss.backward()
-                    if cfg.training.grad_clip is not None:
-                        torch.nn.utils.clip_grad_norm_(trainable_params, cfg.training.grad_clip)
-                    optimizer.step()
+                        running_loss_t.add_(loss.detach().to(accum_dtype))
+                        n_batches += 1
+                else:
+                    for start in range(0, n_train, batch_size):
+                        idx = perm[start : start + batch_size]
+                        inv_d = train_inv_d[idx].to(device, non_blocking=True)
+                        basis_d = train_basis_d[idx].to(device, non_blocking=True)
+                        b_ref_d = train_b_ref_d[idx].to(device, non_blocking=True)
 
-                    running_loss += float(loss.detach().item())
-                    n_batches += 1
+                        optimizer.zero_grad(set_to_none=True)
+                        loss = _compute_batch_loss(model, inv_d, basis_d, b_ref_d, cfg)
+                        loss.backward()
+                        if cfg.training.grad_clip is not None:
+                            torch.nn.utils.clip_grad_norm_(trainable_params, cfg.training.grad_clip)
+                        optimizer.step()
+
+                        running_loss_t.add_(loss.detach().to(accum_dtype))
+                        n_batches += 1
 
             scheduler.step()
-            train_loss = running_loss / max(n_batches, 1)
-
-            val_out = _predict_dataset(model, val_ds, device=device, enforce_realizability=False)
-            val_mse = float(torch.mean((val_out["b_pred"] - val_out["b_ref"]) ** 2).item())
-            val_real_viol = realizability_violation_rate(val_out["b_pred"])
+            # Synchronize with CPU only once per epoch (training loss + validation metrics)
+            train_loss = float(running_loss_t.item()) / max(n_batches, 1)
+            val_mse, val_real_viol = _evaluate_val_epoch(
+                model, val_inv_d, val_basis_d, val_b_ref_d, device=device
+            )
 
             if val_mse < best_val_loss:
                 best_val_loss = val_mse
-                best_state = copy.deepcopy(model.state_dict())
+                best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
 
             lr_now = optimizer.param_groups[0]["lr"]
             history.append(
@@ -1047,6 +1207,8 @@ def train_tbnn(
                     flush=True,
                 )
 
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
     elapsed = time.perf_counter() - t_start
     metadata["training_time_seconds"] = round(elapsed, 3)
     metadata["best_val_mse"] = float(best_val_loss)
