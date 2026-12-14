@@ -8,23 +8,23 @@
 [![Docs: Interactive KaTeX](https://img.shields.io/badge/Docs-Interactive%20Mindmaps-0ea5e9.svg)](https://will-theodoro.github.io/cfd-torch-labs/)
 [![Notebooks: Jupyter / Colab](https://img.shields.io/badge/Notebooks-9%20Interactive%20Labs-F37626.svg?logo=jupyter)](notebooks/README.md)
 
-**Scientific Machine Learning for Computational Fluid Dynamics in PyTorch (CUDA / Apple MPS / CPU), engineered with exact mathematical Verification & Validation.**
-Bridges verified 2D Navier–Stokes **PINNs** (Ghia 1982: `1.07%` rel. $L_2$) and the evolution of **$SO(3)$-equivariant TBNN** turbulence closures from Ling et al. (2016) to Wu et al. (2018) 47 invariants, Deep Ensemble UQ, OpenFOAM export, and *a posteriori* secondary-flow RANS validation.
+**Scientific Machine Learning for Computational Fluid Dynamics in PyTorch (CUDA / Apple MPS / CPU), with automated `float64` numerical verification tests.**
+Combines 2D Navier–Stokes **PINNs** (Ghia 1982: `1.07%` rel. $L_2$) and the evolution of **$SO(3)$-equivariant TBNN** turbulence closures from Ling et al. (2016) to Wu et al. (2018/2019), Deep Ensemble + split-conformal UQ, OpenFOAM export, and 2D *a posteriori* secondary-flow RANS validation.
 
 <p align="center">
-  <img src="docs/assets/figures/tbnn_aposteriori_secondary_flow.png" alt="Synthetic square-duct secondary-flow verification: Reference vs Boussinesq vs Wu 2018 47-invariant Deep Ensemble TBNN" width="100%">
+  <img src="docs/assets/figures/tbnn_aposteriori_secondary_flow.png" alt="Real McConkey/Pinelli 96x96 stretched-mesh square-duct Re=2000 secondary flow: Real DNS u_ref, DNS-b_ref Driven, Linear Boussinesq, and Wu (2018) 47-invariant Deep Ensemble TBNN" width="100%">
   <br>
-  <em><b>Synthetic square-duct verification benchmark (unseen Re = 2000):</b> Illustrates the end-to-end TBNN + Wu (2018) implicit/explicit secondary-flow solver pipeline on a controlled nonlinear synthetic anisotropy target. Linear Boussinesq produces zero corner vortices (V = W = 0), while the SO(3)-equivariant Wu (2018) 47-invariant Deep Ensemble TBNN reproduces the 8 counter-rotating vortices of the reference constitutive law. For real DNS turbulence benchmarks, use the Kaggle McConkey et al. (2021) pipeline below.</em>
+  <em><b>Real McConkey et al. (2021) / Pinelli (2010) square-duct DNS (unseen Re = 2000, 96×96 wall-stretched cross-section):</b> 4-panel a posteriori comparison of (1) real DNS secondary velocity <code>u_ref</code> (peak 0.0098), (2) our 2D stretched-mesh solver driven by DNS <code>b_ref</code> and <code>k_ref</code> (9.29% rel-L2, r = 0.9986), (3) linear Boussinesq / k-ω SST (V = W = 0, 100% error), and (4) bootstrapped Wu (2018) 47-invariant Deep Ensemble TBNN using RANS k (recovers the 8 corner vortices with r = 0.8456, 66.9% rel-L2, ~45% peak overshoot, and residual core artifacts reflecting RANS k discrepancy and 2nd-derivative amplification).</em>
 </p>
 
 ---
 
 ## 2-Command Quickstart
 
-Works identically on **Windows**, **Linux**, and **macOS** using [uv](https://docs.astral.sh/uv/):
+Works on **Windows**, **Linux**, and **macOS** via [uv](https://docs.astral.sh/uv/) or standard `pip install -e .`:
 
 ```bash
-uv sync --group dev
+uv sync --group dev                    # Or: pip install -e .
 uv run python run.py --method tbnn --config configs/turbulence/gen2_wu2018_2019_uq/wu2018_47inv_ensemble_uq_synthetic.yaml
 ```
 
@@ -33,7 +33,7 @@ uv run python run.py --method tbnn --config configs/turbulence/gen2_wu2018_2019_
 > uv run python run.py --method tbnn dataset=duct_synthetic features=wu2018_wu47 model=wu2019_optimal_nut training.epochs=60
 > uv run python scripts/run_benchmark_suite.py --suite configs/turbulence/suites/leave_re_out_duct_synthetic.yaml
 > uv run python run.py --method pinn --config configs/pinn/cavity_re100_primitive.yaml  # Adam + L-BFGS + Ghia (1982) V&V
-> uv run pytest -v                                                                     # 91 float64 MMS, SO(3), Wu-2019, stretched-DNS, notebook & solver tests
+> uv run pytest -v                                                                     # 96 float64 MMS/GCI, SO(3), Wu-2019, split-invariance, conformal UQ & notebook tests
 > ```
 >
 > 📖 **Full step-by-step guide by scenario:** **[`docs/REPRODUCIBILITY.md`](docs/REPRODUCIBILITY.md)** · 📓 **Interactive Jupyter / Google Colab labs (9 notebooks):** **[`notebooks/README.md`](notebooks/README.md)**.
@@ -62,15 +62,16 @@ Nine self-contained interactive walkthrough notebooks ordered chronologically ac
 4. [`04_square_duct_dns_aposteriori_and_uq.ipynb`](notebooks/04_square_duct_dns_aposteriori_and_uq.ipynb) — **Gen 2 (Wu 2018 + UQ):** real McConkey/Pinelli $96\times 96$ stretched-mesh DNS (auto-fallback to synthetic), *a posteriori* secondary-flow RANS solver vs DNS `u_ref`, and 5-DoF UQ reliability diagrams.
 5. [`05_multigeometry_lgo_and_wu2019_optimal_nut.ipynb`](notebooks/05_multigeometry_lgo_and_wu2019_optimal_nut.ipynb) — **Phase 1 (Leave-Geometry-Out + Wu 2019 $\nu_t^*$):** controlled Gen 1 → Gen 2 ablation on unseen `periodic_hills` and Wu (2019) conditioning diagnostics.
 6. [`06_openfoam_and_rust_deployment_bridge.ipynb`](notebooks/06_openfoam_and_rust_deployment_bridge.ipynb) — **Deployment Bridge:** OpenFOAM ASCII I/O (`from_openfoam_grad`), JSON ABI v1.1 & TorchScript export, and `float64` parity verification.
-7. [`07_aposteriori_rans_solver_and_stability.ipynb`](notebooks/07_aposteriori_rans_solver_and_stability.ipynb) — **Solver V&V & Stability:** stretched-mesh `float64` MMS (order 2.0), conservative $g^{(1)}>0$ splitting (`< 1e-14`), and *a priori* → *a posteriori* error amplification.
+7. [`07_aposteriori_rans_solver_and_stability.ipynb`](notebooks/07_aposteriori_rans_solver_and_stability.ipynb) — **Solver V&V & Stability:** full stretched-mesh `float64` MMS (order `2.00` + Roache GCI), uniform-solver implicit/explicit split invariance, conservative $g^{(1)}>0$ splitting (`< 1e-14`), and *a priori* → *a posteriori* error amplification.
 8. [`08_custom_closure_and_hydra_benchmark_guide.ipynb`](notebooks/08_custom_closure_and_hydra_benchmark_guide.ipynb) — **Researcher Guide:** implement & register a custom closure (`MODEL_REGISTRY`), pass the `float64` $SO(3)$ gate, and run multi-seed Hydra suites.
 9. [`09_pinn_streamfunction_and_cavity_re400.ipynb`](notebooks/09_pinn_streamfunction_and_cavity_re400.ipynb) — **Track 1 Advanced (PINNs):** `primitive` vs exact divergence-free `streamfunction` ($\nabla \cdot \mathbf{u} \equiv 0$) and $Re = 400$ Fourier-MLP cavity.
 
 ---
 
-## Verified Benchmark Results
+## Benchmark Results & Numerical Verification
 
-All results below were measured on an **NVIDIA RTX 3050 Laptop GPU** and are backed by **91 automated `float64` verification & unit tests** (exact Kovasznay MMS $< 10^{-11}$, exact $SO(3)$ invariance across all 47 Wu invariants $< 10^{-11}$ with verified functional Jacobian rank 11 and 27/20 $O(3)$ reflection parity, Pope-10 pointwise rank 5, exact Boussinesq / SST `nut_rans` / Wu-2018 $\nu_t^{\text{eff}}$ scaling, Wu-2019 optimal $\nu_t^*$ exact orthogonality $< 10^{-12}$, conservative $g^{(1)} > 0$ implicit/explicit splitting, MPS CPU-`float64` solver fallback, exact variable-$\nu_{\text{eff}}$ curl & stretched-mesh FV Poisson MMS, direct DNS `u_ref`/`k_ref` validation, bootstrapped Deep Ensembles & 5-DoF UQ reliability diagrams/ECE, Leave-Geometry-Out split guards, multi-seed suite aggregation, Hydra composition/sweeps, and exact spectral DST-I Poisson solver $< 10^{-13}$).
+- **Automated CI (`ubuntu-latest`, CPU):** **96 tests** (`uv run pytest -v`) verifying `float64` Kovasznay MMS (`< 1e-11`), $SO(3)$ invariance across all 47 Wu invariants (`< 1e-11`, functional Jacobian rank 11, 27/20 $O(3)$ reflection parity), Pope-10 pointwise rank 5, Wu-2019 optimal $\nu_t^*$ orthogonality (`< 1e-12`), conservative $g^{(1)} > 0$ implicit/explicit splitting, uniform-solver split invariance (`exact_variable_viscosity_curl_2d`, 39× error reduction), full stretched-mesh solver MMS (`n = 33, 65, 129`, ~7:1 `tanh` stretch, order `2.00`, Roache GCI `0.047%`), MPS CPU-`float64` fallback, 5-DoF split-conformal UQ calibration, paired multi-seed statistics, Hydra composition, and zero-download notebook execution.
+- **Local GPU Measurements (`NVIDIA RTX 3050`, CUDA):** The real McConkey et al. (2021/2024) DNS/LES and Ghia (1982) PINN tables below were measured locally on an RTX 3050 GPU because GitHub Actions CI runs CPU-only without Kaggle dataset credentials. See [Limitations & Threats to Validity](#limitations--threats-to-validity) below.
 
 ### Track 1 — 2D Laminar Lid-Driven Cavity PINN ($Re = 100$)
 
@@ -137,7 +138,7 @@ Strict cross-geometry generalization split (`configs/turbulence/suites/leave_geo
 #### C) Zero-Download Synthetic Pipeline Verification &amp; Mathematical Properties
 
 > [!NOTE]
-> The built-in synthetic configs under `configs/turbulence/` (`*_synthetic.yaml`) evaluate on a controlled synthetic constitutive law (`generate_synthetic_square_duct_case`) strictly for **fast, zero-download pipeline verification** (training, realizability, UQ calibration, and 2D DST-I solver coupling). Because the synthetic target lies in the Pope tensor family, synthetic runs verify code/constitutive recovery rather than physical turbulence modeling; use the real McConkey DNS/LES benchmarks above for scientific generalization claims. Under consistent optimal-$\nu_t^*$ reference splitting (`Re = 2000`, `48×48`), one-way secondary-flow verification reaches `10.46%` rel-$L_2$ (vs `100%` Boussinesq), while two-way feedback reaches `50.70%` (non-converged residual `9.1e-3`, flagged automatically via console warning), directly illustrating the *a priori* vs *a posteriori* distribution-shift gap addressed by differentiable RANS solvers.
+> The built-in synthetic configs under `configs/turbulence/` (`*_synthetic.yaml`) evaluate on a controlled synthetic constitutive law (`generate_synthetic_square_duct_case`) strictly for **fast, zero-download pipeline verification** (training, realizability, UQ calibration, and 2D DST-I solver coupling). Because the synthetic target lies in the Pope tensor family and its fabricated velocity gradient `grad_u` is **not** a solution of the 2D RANS momentum PDE, synthetic runs verify code/constitutive recovery rather than physical turbulence modeling; use the real McConkey DNS/LES benchmarks above for scientific claims. With `exact_variable_viscosity_curl_2d` enabled in the uniform solver (`Re = 2000`, `48×48`), one-way secondary-flow verification reaches `9.57%` rel-$L_2$ (`res = 1.24e-5`, vs `100%` Boussinesq), while under-relaxed two-way coupling (`closure_relax = 0.25`) lowers the PDE residual 17× (to `5.33e-4`) and converges toward a different fixed point (`51.29%` vs the frozen 1-way reference) precisely because updating `grad_u` with the solver's $(V, W)$ departs from the inconsistent fabricated `grad_u_syn`. On the same run, 5-DoF split-conformal calibration (fitted strictly on `Val`) reduces synthetic UQ ECE by **20×** (`0.098` → `0.005`, coverage `81.6%/99.0%` → `68.2%/95.0%`).
 
 - **Mathematical structure:**
   - The 10 Pope (1975) basis tensors span the 5D space of symmetric trace-free 3×3 tensors (pointwise rank 5); basis coefficients $g^{(n)}$ are regularized via `lambda_coeff_l2`.
@@ -154,6 +155,15 @@ Strict cross-geometry generalization split (`configs/turbulence/suites/leave_geo
   <img src="docs/assets/figures/tbnn_barycentric_map.png" alt="Lumley/Banerjee barycentric anisotropy triangle" width="46%">
 </p>
 </details>
+
+### Limitations &amp; Threats to Validity
+
+To keep scientific claims transparent and reproducible:
+1. **Reduced 2D vs Full 3D RANS Coupling:** The PyTorch *a posteriori* duct solver solves the 2D cross-sectional vorticity–streamfunction PDE with frozen streamwise momentum $U(y,z)$ and RANS $k(y,z)$; it does not solve coupled 3D $U, k, \varepsilon/\omega$ transport. On real McConkey `duct_Re2000`, the 23% RANS-vs-DNS $k$ discrepancy accounts for a large share of the remaining `66.9%` rel-$L_2$ gap against DNS `u_ref` (motivating Phase 2 $R_k$ TKE correction and full 3D OpenFOAM validation in `cfd-openfoam-tbnn`).
+2. **A Priori vs A Posteriori Coupling Gap:** All multi-geometry `periodic_hills` results are *a priori* evaluations on frozen $k$-$\omega$ SST inputs; lower *a priori* $b_{ij}$ RMSE does not automatically guarantee lower *a posteriori* velocity error once coupled into a full 3D RANS solver.
+3. **Out-of-Distribution UQ Shift:** Split-conformal calibration guarantees nominal coverage only under exchangeability (`Val` and `Test` from the same distribution). Under severe cross-geometry shift (`periodic_hills` unseen), conformal calibration on training-family `Val` reduces undercoverage but does not eliminate domain-shift miscalibration.
+4. **Hardware &amp; CI Scope:** GitHub Actions CI executes the 96-test suite on CPU (`ubuntu-latest`) using zero-download fixtures and synthetic/MMS tests; real McConkey DNS/LES benchmarks require local Kaggle credentials (~850 MB CSVs) and were measured locally on CUDA (`float32` training, `float64` physics/solver checks). Cross-platform GPU differences (CUDA vs Apple MPS vs CPU) can shift single-seed PINN/TBNN runs by a few percent.
+5. **Synthetic Constitutive Benchmarks:** Synthetic square-duct cases are strictly software/constitutive verification harnesses, not evidence of physical turbulence modeling generalization.
 
 ---
 
@@ -229,7 +239,7 @@ cfd-torch-labs/
 │   ├── openfoam/                             # export_tbnn_openfoam.py, predict_openfoam_case.py
 │   ├── run_benchmark_suite.py                # One-command multi-generation reproduction
 │   └── benchmark_gpu.py                      # CPU/CUDA throughput benchmark
-├── tests/                                    # 80 tests segmented into physics/, models/, solvers/, integration/
+├── tests/                                    # 96 tests segmented into physics/, models/, solvers/, integration/
 ├── docs/                                     # Bilingual EN/PT-BR KaTeX mindmaps, conceptual guides & showcase figures
 └── run.py                                    # Unified CLI (`--list-methods`, `--method pinn|tbnn`)
 ```

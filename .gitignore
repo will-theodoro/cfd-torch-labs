@@ -4,6 +4,10 @@ __pycache__/
 .venv/
 .pytest_cache/
 .ruff_cache/
+.ipynb_checkpoints/
+*.egg-info/
+build/
+dist/
 
 # Local / machine-specific helper scripts & doc generator utility
 setup_project.py

@@ -22,6 +22,10 @@ powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | ie
 git clone https://github.com/will-theodoro/cfd-torch-labs.git
 cd cfd-torch-labs
 uv sync --group dev
+
+# Or without uv (standard PEP 517 editable install via pip):
+# python -m venv .venv && source .venv/bin/activate
+# pip install -e ".[notebooks]" pytest ruff
 ```
 
 > **Device & Precision Notes:**
@@ -49,12 +53,12 @@ uv run jupyter lab notebooks/
 
 Use this scenario to verify all physics operators, $SO(3)$ equivariance, Lumley realizability, conservative $g^{(1)} > 0$ implicit/explicit splitting, and the full TBNN training pipeline **without downloading external datasets**.
 
-### Step 1: Run the `float64` Verification & Unit Test Suite (91 Tests)
+### Step 1: Run the `float64` Verification & Unit Test Suite (96 Tests)
 ```bash
 uv run ruff check .
 uv run pytest -v
 ```
-Expected result: `All checks passed!` and `91 passed` across `tests/physics/`, `tests/models/`, `tests/solvers/`, and `tests/integration/` (including automated structural + live execution tests for `notebooks/`).
+Expected result: `All checks passed!` and `96 passed` across `tests/physics/`, `tests/models/`, `tests/solvers/`, and `tests/integration/` (including full stretched-solver MMS + Roache GCI, uniform-solver split invariance, 5-DoF split-conformal UQ, paired multi-seed stats, and automated structural + live execution tests for `notebooks/`).
 
 ### Step 2: Run a Single Synthetic TBNN Generation
 ```bash

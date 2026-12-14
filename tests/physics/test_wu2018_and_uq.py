@@ -237,3 +237,40 @@ def test_mcconkey_npy_and_csv_converters(tmp_path: Path) -> None:
     assert loaded_csv.n_points == 20
     assert loaded_csv.reynolds == 2000.0
     assert loaded_csv.grad_p is not None
+
+
+def test_split_conformal_5dof_uq_calibration() -> None:
+    """Split conformal 5-DoF calibration restores ~95% coverage under heavy-tailed errors."""
+    from src.benchmarks.duct_anisotropy import (
+        evaluate_uq_calibration,
+        fit_split_conformal_quantiles,
+    )
+
+    rng = np.random.default_rng(2026)
+    n_cal, n_test = 4000, 4000
+    # Heavy-tailed Student-t (df=3) noise where raw Gaussian sigma undercovers 95% intervals
+    raw_cal = rng.standard_t(df=3, size=(n_cal, 3, 3)) * 0.05
+    raw_test = rng.standard_t(df=3, size=(n_test, 3, 3)) * 0.05
+    err_cal = 0.5 * (raw_cal + np.swapaxes(raw_cal, -1, -2))
+    err_test = 0.5 * (raw_test + np.swapaxes(raw_test, -1, -2))
+    std_cal = torch.full((n_cal, 3, 3), 0.05, dtype=torch.float64)
+    std_test = torch.full((n_test, 3, 3), 0.05, dtype=torch.float64)
+
+    cal = fit_split_conformal_quantiles(
+        b_mean_cal=torch.zeros((n_cal, 3, 3), dtype=torch.float64),
+        total_std_cal=std_cal,
+        b_ref_cal=torch.tensor(err_cal, dtype=torch.float64),
+    )
+    res = evaluate_uq_calibration(
+        b_mean=torch.zeros((n_test, 3, 3), dtype=torch.float64),
+        total_std=std_test,
+        epistemic_std=std_test * 0.5,
+        aleatoric_std=std_test * 0.866,
+        b_ref=torch.tensor(err_test, dtype=torch.float64),
+        conformal_calibration=cal,
+    )
+    assert res["coverage_95pct"] < 0.90  # Raw Gaussian intervals undercover heavy tails
+    conf = res["conformal_uq"]
+    assert 0.93 <= conf["coverage_95pct"] <= 0.97
+    assert conf["calibration_ece"] < res["calibration_ece"]
+    assert conf["q95_scale_vs_gaussian"] > 1.3

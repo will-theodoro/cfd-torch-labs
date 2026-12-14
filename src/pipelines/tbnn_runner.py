@@ -18,6 +18,7 @@ from src.benchmarks.duct_anisotropy import (
     evaluate_anisotropy_predictions,
     evaluate_uq_calibration,
     evaluate_wu2019_conditioning,
+    fit_split_conformal_quantiles,
 )
 from src.core.registry import MODEL_REGISTRY
 from src.data.turbulence_dataset import (
@@ -478,12 +479,37 @@ def evaluate_tbnn_cases(
     device: torch.device,
     dtype: torch.dtype,
     history: list[dict[str, Any]] | None = None,
+    val_cases: list[TurbulenceCase] | None = None,
 ) -> dict[str, Any]:
     """Evaluate TBNN vs Boussinesq (a priori + UQ calibration + a posteriori duct RANS)."""
     fig_dir = run_dir / "figures"
     fig_dir.mkdir(parents=True, exist_ok=True)
 
     uq_enabled = _is_uq_model(model)
+    conformal_cal: dict[str, Any] | None = None
+    if uq_enabled and val_cases:
+        val_ds_cal, _ = prepare_tbnn_features(
+            val_cases,
+            scaling=cfg.features.scaling,
+            invariant_set=cfg.features.invariant_set,
+            invariant_norm=cfg.features.invariant_norm,
+            max_norm=cfg.features.max_norm,
+            openfoam_grad=False,
+            standardize=cfg.features.standardize,
+            standardize_stats=feature_stats,
+            dtype=dtype,
+        )
+        cal_out = _predict_dataset(
+            model,
+            val_ds_cal,
+            device=device,
+            enforce_realizability=cfg.training.enforce_realizability_eval,
+        )
+        conformal_cal = fit_split_conformal_quantiles(
+            b_mean_cal=cal_out["b_pred"],
+            total_std_cal=cal_out["total_std"],
+            b_ref_cal=cal_out["b_ref"],
+        )
     case_reports: dict[str, Any] = {}
     all_pred_raw, all_pred_eval, all_ref, all_bous = [], [], [], []
     all_rans_sst: list[torch.Tensor] = []
@@ -596,6 +622,7 @@ def evaluate_tbnn_cases(
                 epistemic_std=eval_out["epistemic_std"],
                 aleatoric_std=eval_out["aleatoric_std"],
                 b_ref=b_ref,
+                conformal_calibration=conformal_cal,
             )
             report["uq_calibration"] = uq_metrics
             all_tot_std.append(eval_out["total_std"])
@@ -880,6 +907,7 @@ def evaluate_tbnn_cases(
             epistemic_std=cat_epi,
             aleatoric_std=cat_alea,
             b_ref=cat_ref,
+            conformal_calibration=conformal_cal,
         )
         plot_uq_reliability_diagram(
             reliability_curve=overall["uq_calibration"]["reliability_curve"],
@@ -1236,6 +1264,7 @@ def train_tbnn(
             device=device,
             dtype=dtype,
             history=history,
+            val_cases=val_cases,
         )
         ov = metrics["overall_test"]
         bous = ov["boussinesq_baseline"]
@@ -1253,9 +1282,16 @@ def train_tbnn(
         msg += f") | b22-b33 R²: {ov['normal_diff_b22_minus_b33']['r2']:.4f}"
         if "uq_calibration" in ov:
             uq = ov["uq_calibration"]
+            conf_str = ""
+            if "conformal_uq" in uq:
+                cuq = uq["conformal_uq"]
+                conf_str = (
+                    f" | Conformal 68/95%: {cuq['coverage_68pct']:.1%}/{cuq['coverage_95pct']:.1%} "
+                    f"(ECE: {cuq['calibration_ece']:.3f}, q95/z95: {cuq['q95_scale_vs_gaussian']:.2f}x)"
+                )
             msg += (
                 f" | UQ 68/95%-cov: {uq['coverage_68pct']:.1%}/{uq['coverage_95pct']:.1%}, "
-                f"ECE: {uq['calibration_ece']:.3f}, std_tot: {uq['mean_total_std']:.4f}"
+                f"ECE: {uq['calibration_ece']:.3f}, std_tot: {uq['mean_total_std']:.4f}{conf_str}"
             )
         print(msg, flush=True)
         for cname, crep in metrics["cases"].items():
@@ -1320,7 +1356,7 @@ def evaluate_tbnn_checkpoint(
     model.load_state_dict(payload["model_state_dict"])
     model.eval()
 
-    _, _, test_cases = _load_split_cases(cfg)
+    _, val_cases, test_cases = _load_split_cases(cfg)
     if output_dir is not None:
         out_dir = Path(output_dir)
     elif ckpt.parent.name == "checkpoints":
@@ -1336,4 +1372,5 @@ def evaluate_tbnn_checkpoint(
         run_dir=out_dir,
         device=device,
         dtype=dtype,
+        val_cases=val_cases,
     )

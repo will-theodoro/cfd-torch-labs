@@ -49,6 +49,72 @@ class SecondaryFlowSolution:
     converged: bool
     final_pde_residual: float = 0.0
     coupled_closure_updates: int = 0
+    diverged: bool = False
+    termination_reason: str = "max_iter"
+
+
+def compute_grid_convergence_index(
+    f_fine: float,
+    f_medium: float,
+    f_coarse: float,
+    r21: float = 2.0,
+    r32: float = 2.0,
+    safety_factor: float = 1.25,
+) -> dict[str, float]:
+    """Compute Roache (1994) observed convergence order and Grid Convergence Index (GCI).
+
+    Args:
+        f_fine, f_medium, f_coarse: Scalar solution metric (e.g. peak speed or L2 norm)
+            on fine (1), medium (2), and coarse (3) systematically refined meshes.
+        r21: Grid refinement ratio h_medium / h_fine (> 1).
+        r32: Grid refinement ratio h_coarse / h_medium (> 1).
+        safety_factor: Roache safety factor (1.25 recommended for >= 3 grids).
+
+    Returns:
+        Dictionary with observed order ``p_obs``, Richardson extrapolated value
+        ``f_extrapolated``, ``gci_fine_pct``, ``gci_medium_pct``, and
+        ``asymptotic_ratio`` (close to 1.0 in the asymptotic range).
+    """
+    eps21 = f_medium - f_fine
+    eps32 = f_coarse - f_medium
+    if abs(eps21) < 1e-15 or abs(eps32) < 1e-15 or eps21 * eps32 <= 0.0:
+        return {
+            "p_obs": float("nan"),
+            "f_extrapolated": float(f_fine),
+            "gci_fine_pct": 0.0 if abs(eps21) < 1e-15 else float("nan"),
+            "gci_medium_pct": float("nan"),
+            "asymptotic_ratio": float("nan"),
+        }
+
+    # Fixed-point solve for generalized refinement ratios (exact closed form when r21 == r32)
+    p = abs(math.log(abs(eps32 / eps21)) / math.log(r21))
+    if abs(r21 - r32) > 1e-9:
+        s = 1.0 if (eps32 / eps21) > 0.0 else -1.0
+        for _ in range(40):
+            q = math.log((r21**p - s) / (r32**p - s))
+            p_new = abs(math.log(abs(eps32 / eps21)) + q) / math.log(r21)
+            if abs(p_new - p) < 1e-12:
+                p = p_new
+                break
+            p = 0.5 * p + 0.5 * p_new
+
+    denom_f = max(abs(f_fine), 1e-12)
+    denom_m = max(abs(f_medium), 1e-12)
+    e21_a = abs(eps21) / denom_f
+    e32_a = abs(eps32) / denom_m
+    r21_p = max(r21**p - 1.0, 1e-12)
+    r32_p = max(r32**p - 1.0, 1e-12)
+    gci_fine = 100.0 * safety_factor * e21_a / r21_p
+    gci_med = 100.0 * safety_factor * e32_a / r32_p
+    f_ext = (r21**p * f_fine - f_medium) / r21_p
+    asymp = gci_med / max((r21**p) * gci_fine, 1e-12)
+    return {
+        "p_obs": float(p),
+        "f_extrapolated": float(f_ext),
+        "gci_fine_pct": float(gci_fine),
+        "gci_medium_pct": float(gci_med),
+        "asymptotic_ratio": float(asymp),
+    }
 
 
 def _dst1_1d(x: torch.Tensor, dim: int) -> torch.Tensor:
@@ -146,6 +212,9 @@ def solve_duct_secondary_flow(
     device: torch.device | None = None,
     closure_fn: ClosureCallback | None = None,
     closure_update_every: int = 25,
+    closure_relax: float = 0.25,
+    include_variable_nu_curl: bool = True,
+    source_override: np.ndarray | torch.Tensor | None = None,
     check_every: int = 10,
 ) -> SecondaryFlowSolution:
     """Solve steady 2D square-duct secondary flow driven by nonlinear anisotropy b_perp.
@@ -160,10 +229,9 @@ def solve_duct_secondary_flow(
         nu_t_grid: Optional effective turbulent eddy viscosity (ny, nz) treated implicitly
             in ``nu_eff = nu + nu_t`` (Wu et al. 2018 stabilization).
         max_iter: Maximum pseudo-time iterations.
-        tol: Relative discrete steady-state PDE residual tolerance
-            ``||div(nu_eff grad Omega) - (V dOmega/dy + W dOmega/dz) + S_Omega||_2 / ||S_Omega||_2``.
+        tol: Relative discrete steady-state PDE residual tolerance.
         cfl: Stability safety factor in (0, 0.9].
-        wall_relax: Under-relaxation factor for Thom's no-slip wall vorticity BC.
+        wall_relax: Under-relaxation factor for no-slip wall vorticity BC.
         device: Torch compute device. Note: Apple Silicon ``mps`` does not support ``float64``;
             when ``device.type == "mps"``, this solver automatically falls back to CPU in
             ``float64`` to preserve ``< 1e-13`` spectral DST-I precision.
@@ -171,12 +239,13 @@ def solve_duct_secondary_flow(
             two-way iterative a posteriori coupling where the closure is re-evaluated as
             secondary velocities (V, W) evolve.
         closure_update_every: Iteration cadence for invoking ``closure_fn``.
+        closure_relax: Under-relaxation factor in ``(0, 1]`` applied to ``closure_fn``
+            updates of ``(b_perp, nu_eff)`` to damp two-way coupling oscillations.
+        include_variable_nu_curl: When ``True`` (default), uses the exact vector-calculus
+            identity ``curl(div(2 nu_eff S))_x`` so solutions are invariant to the
+            implicit/explicit splitting ``b = b_imp + b_exp``.
+        source_override: Optional manufactured vorticity source (ny, nz) for MMS verification.
         check_every: Iteration cadence for host-side convergence checks (reduces GPU syncs).
-
-    Notes:
-        Uses the standard isotropic eddy-diffusivity vorticity transport approximation
-        ``div(nu_eff grad Omega_x)``, omitting higher-order cross-derivatives of spatially
-        varying ``nu_eff`` from ``curl(div(2 nu_eff S))``.
     """
     dev = device if device is not None else torch.device("cpu")
     if dev.type == "mps":
@@ -189,14 +258,38 @@ def solve_duct_secondary_flow(
     if b_t.ndim != 4 or b_t.shape[-2:] != (3, 3):
         raise ValueError(f"Expected b_grid shape (ny, nz, 3, 3), got {tuple(b_t.shape)}")
     ny, nz = k_t.shape
+    y_u = torch.arange(ny, device=dev, dtype=dtype) * float(dy)
+    z_u = torch.arange(nz, device=dev, dtype=dtype) * float(dz)
+    c_relax = float(min(max(closure_relax, 0.01), 1.0))
 
     if nu_t_grid is not None:
         nu_eff = float(nu) + torch.as_tensor(nu_t_grid, device=dev, dtype=dtype).clamp_min(0.0)
     else:
         nu_eff = torch.full((ny, nz), float(nu), device=dev, dtype=dtype)
 
-    source = compute_vorticity_source_torch(b_t, k_t, dy=dy, dz=dz)
-    nu_yp, nu_ym, nu_zp, nu_zm = _face_viscosities(nu_eff)
+    if source_override is not None:
+        source = torch.as_tensor(source_override, device=dev, dtype=dtype).clone()
+    else:
+        source = compute_vorticity_source_torch(b_t, k_t, dy=dy, dz=dz)
+
+    def _refresh_nu_operators(
+        nu_field: torch.Tensor,
+    ) -> tuple[bool, tuple[torch.Tensor, ...] | None, tuple[torch.Tensor, ...], torch.Tensor]:
+        has_var = include_variable_nu_curl and float((nu_field.max() - nu_field.min()).item()) > 1e-14
+        faces = _face_viscosities(nu_field)
+        dt_d = (min(dy, dz) ** 2) / (4.0 * nu_field.max().clamp_min(1e-12))
+        if not has_var:
+            return False, None, faces, dt_d
+        nu_y = _diff1_nonuniform_axis0(nu_field, y_u)[1:-1, 1:-1]
+        nu_z = _diff1_nonuniform_axis1(nu_field, z_u)[1:-1, 1:-1]
+        nu_yy = _diff2_nonuniform_axis0_int(nu_field, y_u)[:, 1:-1]
+        nu_zz = _diff2_nonuniform_axis0_int(nu_field.T, z_u).T[1:-1, :]
+        nu_yz = _diff1_nonuniform_axis1(_diff1_nonuniform_axis0(nu_field, y_u), z_u)[1:-1, 1:-1]
+        grad_nu_max = (nu_y.abs() + nu_z.abs()).max().clamp_min(1e-12)
+        dt_g = 0.5 * min(dy, dz) / grad_nu_max
+        return True, (nu_y, nu_z, nu_yy, nu_zz, nu_yz), faces, torch.minimum(dt_d, dt_g)
+
+    has_var_nu, nu_derivs, (nu_yp, nu_ym, nu_zp, nu_zm), dt_diff_t = _refresh_nu_operators(nu_eff)
 
     omega = torch.zeros((ny, nz), device=dev, dtype=dtype)
     psi = torch.zeros((ny, nz), device=dev, dtype=dtype)
@@ -204,10 +297,9 @@ def solve_duct_secondary_flow(
     w_vel = torch.zeros((ny, nz), device=dev, dtype=dtype)
 
     d_min = min(dy, dz)
-    dt_diff_t = (d_min * d_min) / (4.0 * nu_eff.max().clamp_min(1e-12))
 
     # Zero-source short circuit (e.g., pure linear Boussinesq with b_perp == 0 -> exact V=W=0)
-    if closure_fn is None and float(source.abs().max().item()) < 1e-15:
+    if closure_fn is None and float(source[1:-1, 1:-1].abs().max().item()) < 1e-15:
         return SecondaryFlowSolution(
             psi=psi.cpu().numpy(),
             omega=omega.cpu().numpy(),
@@ -219,9 +311,13 @@ def solve_duct_secondary_flow(
             converged=True,
             final_pde_residual=0.0,
             coupled_closure_updates=0,
+            diverged=False,
+            termination_reason="zero_source",
         )
 
     converged = False
+    diverged = False
+    term_reason = "max_iter"
     rel_residual = float("inf")
     it = 0
     closure_updates = 0
@@ -231,13 +327,15 @@ def solve_duct_secondary_flow(
     for it in range(1, max_iter + 1):
         if closure_fn is not None and it > 1 and (it - 1) % max(closure_update_every, 1) == 0:
             b_new, nu_t_new = closure_fn(v_vel, w_vel)
-            b_t = b_new.to(device=dev, dtype=dtype)
+            b_t = (1.0 - c_relax) * b_t + c_relax * b_new.to(device=dev, dtype=dtype)
             source = compute_vorticity_source_torch(b_t, k_t, dy=dy, dz=dz)
             src_norm = float(torch.linalg.norm(source[1:-1, 1:-1]).item())
             if nu_t_new is not None:
-                nu_eff = float(nu) + nu_t_new.to(device=dev, dtype=dtype).clamp_min(0.0)
-                nu_yp, nu_ym, nu_zp, nu_zm = _face_viscosities(nu_eff)
-                dt_diff_t = (d_min * d_min) / (4.0 * nu_eff.max().clamp_min(1e-12))
+                nu_target = float(nu) + nu_t_new.to(device=dev, dtype=dtype).clamp_min(0.0)
+                nu_eff = (1.0 - c_relax) * nu_eff + c_relax * nu_target
+                has_var_nu, nu_derivs, (nu_yp, nu_ym, nu_zp, nu_zm), dt_diff_t = (
+                    _refresh_nu_operators(nu_eff)
+                )
             closure_updates += 1
 
         v_int = v_vel[1:-1, 1:-1]
@@ -264,23 +362,28 @@ def solve_duct_secondary_flow(
             + w_neg * domega_dz_fwd
         )
 
-        # Conservative variable-viscosity diffusion div(nu_eff grad Omega)
-        diff_y = (
-            nu_yp * (omega[2:, 1:-1] - omega[1:-1, 1:-1])
-            - nu_ym * (omega[1:-1, 1:-1] - omega[:-2, 1:-1])
-        ) / (dy * dy)
-        diff_z = (
-            nu_zp * (omega[1:-1, 2:] - omega[1:-1, 1:-1])
-            - nu_zm * (omega[1:-1, 1:-1] - omega[1:-1, :-2])
-        ) / (dz * dz)
+        if has_var_nu:
+            diff_term = exact_variable_viscosity_curl_2d(
+                nu_eff, omega, v_vel, w_vel, y_u, z_u, nu_derivs=nu_derivs
+            )
+        else:
+            diff_y = (
+                nu_yp * (omega[2:, 1:-1] - omega[1:-1, 1:-1])
+                - nu_ym * (omega[1:-1, 1:-1] - omega[:-2, 1:-1])
+            ) / (dy * dy)
+            diff_z = (
+                nu_zp * (omega[1:-1, 2:] - omega[1:-1, 1:-1])
+                - nu_zm * (omega[1:-1, 1:-1] - omega[1:-1, :-2])
+            ) / (dz * dz)
+            diff_term = diff_y + diff_z
 
-        rhs = diff_y + diff_z - conv + source[1:-1, 1:-1]
+        rhs = diff_term - conv + source[1:-1, 1:-1]
         omega[1:-1, 1:-1] = omega[1:-1, 1:-1] + dt * rhs
 
         # Exact spectral Poisson solve: nabla^2 Psi = -Omega with Psi = 0 on walls
         psi = solve_poisson_dirichlet_2d(-omega[1:-1, 1:-1], dy=dy, dz=dz)
 
-        # Under-relaxed Thom's 2nd-order no-slip wall vorticity boundary condition
+        # Under-relaxed Thom's no-slip wall vorticity boundary condition
         omega_y0 = -2.0 * psi[1, :] / (dy * dy)
         omega_y1 = -2.0 * psi[-2, :] / (dy * dy)
         omega_z0 = -2.0 * psi[:, 1] / (dz * dz)
@@ -325,14 +428,21 @@ def solve_duct_secondary_flow(
             wall_err_v, wall_scale_v, rhs_norm = torch.stack(
                 [wall_err_t, wall_scale_t, rhs_norm_t]
             ).tolist()
+            if not (math.isfinite(rhs_norm) and math.isfinite(wall_err_v)):
+                diverged = True
+                term_reason = "diverged_nonfinite"
+                rel_residual = float("nan")
+                break
             wall_rel = wall_err_v / wall_scale_v
             rel_residual = rhs_norm / max(src_norm, 1e-12)
             if src_norm < 1e-15 and rhs_norm < 1e-15:
                 rel_residual = 0.0
                 converged = True
+                term_reason = "converged"
                 break
             if rel_residual < tol and wall_rel < max(tol * 10.0, 1e-4) and it >= 25:
                 converged = True
+                term_reason = "converged"
                 break
 
     return SecondaryFlowSolution(
@@ -346,6 +456,8 @@ def solve_duct_secondary_flow(
         converged=converged,
         final_pde_residual=rel_residual,
         coupled_closure_updates=closure_updates,
+        diverged=diverged,
+        termination_reason=term_reason,
     )
 
 
@@ -533,6 +645,39 @@ def _upwind_advection_stretched(
     return vi * dom_dy + wi * dom_dz
 
 
+def _advection_stretched(
+    v_vel: torch.Tensor,
+    w_vel: torch.Tensor,
+    omega: torch.Tensor,
+    nu_eff: torch.Tensor,
+    y: torch.Tensor,
+    z: torch.Tensor,
+    scheme: str = "hybrid",
+) -> torch.Tensor:
+    """Compute advection ``V dOmega/dy + W dOmega/dz`` on a stretched mesh.
+
+    ``scheme="hybrid"`` uses 2nd-order non-uniform Lagrange central differences wherever
+    local cell Peclet number ``Pe <= 1.5`` and smoothly blends to 1st-order upwind for
+    ``Pe >= 2.5`` — combining 2nd-order spatial accuracy with oscillation-free stability.
+    """
+    upw = _upwind_advection_stretched(v_vel, w_vel, omega, y, z)
+    if scheme == "upwind":
+        return upw
+    vi = v_vel[1:-1, 1:-1]
+    wi = w_vel[1:-1, 1:-1]
+    dom_dy_c = _diff1_nonuniform_axis0(omega, y)[1:-1, 1:-1]
+    dom_dz_c = _diff1_nonuniform_axis1(omega, z)[1:-1, 1:-1]
+    cen = vi * dom_dy_c + wi * dom_dz_c
+    if scheme == "central":
+        return cen
+    dy_c = (0.5 * (y[2:] - y[:-2]))[:, None]
+    dz_c = (0.5 * (z[2:] - z[:-2]))[None, :]
+    nu_i = nu_eff[1:-1, 1:-1].clamp_min(1e-12)
+    pe = torch.maximum(vi.abs() * dy_c, wi.abs() * dz_c) / (2.0 * nu_i)
+    blend_upw = torch.clamp((pe - 1.5) / 1.0, 0.0, 1.0)
+    return (1.0 - blend_upw) * cen + blend_upw * upw
+
+
 def solve_duct_secondary_flow_stretched(
     b_grid: np.ndarray | torch.Tensor,
     k_grid: np.ndarray | torch.Tensor,
@@ -544,16 +689,23 @@ def solve_duct_secondary_flow_stretched(
     tol: float = 1e-5,
     wall_relax: float = 0.12,
     include_variable_nu_curl: bool = True,
+    advection_scheme: str = "hybrid",
+    wall_bc: str = "woods",
+    cfl_adv: float = 0.45,
+    source_override: np.ndarray | torch.Tensor | None = None,
     device: torch.device | None = None,
     check_every: int = 50,
 ) -> SecondaryFlowSolution:
     """Solve 2D square-duct secondary flow on uniform or wall-stretched meshes in ``float64``.
 
     Uses exact separable finite-volume eigendecomposition for both the Poisson equation
-    and spectral preconditioning ``(I - dtau * nu_max * L_stretched)^(-1)``, eliminating
-    explicit ``O(h_min^-2)`` stiffness on high-aspect wall-stretched DNS grids (e.g. 96x96
-    McConkey/Pinelli ducts) while optionally including the exact variable-viscosity curl
-    terms of ``curl(div(2 nu_eff S))``.
+    and spectral preconditioning ``(I - dtau * nu_max * L_stretched)^(-1)``, combined with:
+      - dynamic advective CFL + variable-viscosity gradient step limits,
+      - Peclet-blended 2nd-order central / 1st-order upwind advection (``advection_scheme``),
+      - 2nd-order Woods (default) or 1st-order Thom no-slip wall vorticity BC (``wall_bc``),
+      - automatic non-finite / residual-spike rollback with adaptive ``dtau`` & ``wall_relax``
+        backoff so fine high-aspect stretched grids (e.g. ``n=129``, 8:1+ stretch) converge
+        without ``NaN`` divergence.
     """
     dev = device if device is not None else torch.device("cpu")
     if dev.type == "mps":
@@ -577,7 +729,10 @@ def solve_duct_secondary_flow_stretched(
         nu_eff = torch.full((ny, nz), float(nu), device=dev, dtype=dtype)
         has_var_nu = False
 
-    source = compute_vorticity_source_stretched(b_t, k_t, y_t, z_t)
+    if source_override is not None:
+        source = torch.as_tensor(source_override, device=dev, dtype=dtype).clone()
+    else:
+        source = compute_vorticity_source_stretched(b_t, k_t, y_t, z_t)
     src_int = source[1:-1, 1:-1]
     src_norm = float(torch.linalg.norm(src_int).item())
 
@@ -598,6 +753,8 @@ def solve_duct_secondary_flow_stretched(
             converged=True,
             final_pde_residual=0.0,
             coupled_closure_updates=0,
+            diverged=False,
+            termination_reason="zero_source",
         )
 
     dy_c, lam_y, q_y = _build_1d_fv_laplacian_eig(y_t)
@@ -605,41 +762,76 @@ def solve_duct_secondary_flow_stretched(
     sq_dy = torch.sqrt(dy_c)[:, None]
     sq_dz = torch.sqrt(dz_c)[None, :]
     denom_lap = lam_y[:, None] + lam_z[None, :]
+    dy_c_2d = dy_c[:, None]
+    dz_c_2d = dz_c[None, :]
 
     nu_derivs: tuple[torch.Tensor, ...] | None = None
+    dt_var_nu = float("inf")
     if has_var_nu:
-        nu_derivs = (
-            _diff1_nonuniform_axis0(nu_eff, y_t)[1:-1, 1:-1],
-            _diff1_nonuniform_axis1(nu_eff, z_t)[1:-1, 1:-1],
-            _diff2_nonuniform_axis0_int(nu_eff, y_t)[:, 1:-1],
-            _diff2_nonuniform_axis0_int(nu_eff.T, z_t).T[1:-1, :],
-            _diff1_nonuniform_axis1(_diff1_nonuniform_axis0(nu_eff, y_t), z_t)[1:-1, 1:-1],
+        nu_y = _diff1_nonuniform_axis0(nu_eff, y_t)[1:-1, 1:-1]
+        nu_z = _diff1_nonuniform_axis1(nu_eff, z_t)[1:-1, 1:-1]
+        nu_yy = _diff2_nonuniform_axis0_int(nu_eff, y_t)[:, 1:-1]
+        nu_zz = _diff2_nonuniform_axis0_int(nu_eff.T, z_t).T[1:-1, :]
+        nu_yz = _diff1_nonuniform_axis1(_diff1_nonuniform_axis0(nu_eff, y_t), z_t)[1:-1, 1:-1]
+        nu_derivs = (nu_y, nu_z, nu_yy, nu_zz, nu_yz)
+        grad_rate = float(
+            (nu_y.abs() / dy_c_2d + nu_z.abs() / dz_c_2d).max().clamp_min(1e-12).item()
         )
+        dt_var_nu = 0.4 / grad_rate
 
     nu_max = max(float(nu_eff.max().item()), 1e-12)
     h_y0 = float((y_t[1] - y_t[0]).item())
     h_y1 = float((y_t[-1] - y_t[-2]).item())
     h_z0 = float((z_t[1] - z_t[0]).item())
     h_z1 = float((z_t[-1] - z_t[-2]).item())
+    h_wall_min = min(h_y0, h_y1, h_z0, h_z1)
     domain_l = max(float((y_t[-1] - y_t[0]).item()), float((z_t[-1] - z_t[0]).item()))
-    # Spectral preconditioner removes diffusion stiffness; pick conservative O(L^2 / nu_max) step
-    dtau = min(0.05 * (domain_l**2) / nu_max, 0.08)
-    prec = 1.0 - dtau * nu_max * denom_lap
+
+    # Base pseudo-time step capped by domain diffusion, variable-nu gradients, and wall stiffness
+    dt_base = min(0.05 * (domain_l**2) / nu_max, 0.08, dt_var_nu)
+    # Limit wall-coupling amplification on fine stretched boundaries (e.g. n=129, 8:1+ stretch)
+    wall_stiff = nu_max * dt_base / max(h_wall_min * h_wall_min, 1e-12)
+    wall_relax_eff = min(float(wall_relax), 0.12 / max(1.0, math.sqrt(wall_stiff / 20.0)))
+    if wall_bc == "woods":
+        wall_relax_eff = min(wall_relax_eff, 0.08)
+
+    dtau_scale = 1.0
+    dtau_cur = dt_base
+    prec = 1.0 - dtau_cur * nu_max * denom_lap
 
     converged = False
+    diverged = False
+    term_reason = "max_iter"
     rel_residual = 1.0
+    best_residual = float("inf")
+    backoffs = 0
+    max_backoffs = 8
+    last_good: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None
     it = 0
+
     for it in range(1, max_iter + 1):
+        # Dynamic advective CFL step cap: dtau <= cfl_adv / max(|V|/dy + |W|/dz)
+        adv_rate = float(
+            (v_vel[1:-1, 1:-1].abs() / dy_c_2d + w_vel[1:-1, 1:-1].abs() / dz_c_2d).max().item()
+        )
+        dt_adv = (cfl_adv / adv_rate) if adv_rate > 1e-12 else dt_base
+        dtau_target = dtau_scale * min(dt_base, dt_adv)
+        if abs(dtau_target - dtau_cur) / max(dtau_cur, 1e-12) > 0.05:
+            dtau_cur = dtau_target
+            prec = 1.0 - dtau_cur * nu_max * denom_lap
+
         if has_var_nu:
             diff_int = exact_variable_viscosity_curl_2d(
                 nu_eff, omega, v_vel, w_vel, y_t, z_t, nu_derivs=nu_derivs
             )
         else:
             diff_int = _fv_div_nu_grad_stretched(nu_eff, omega, y_t, z_t)
-        adv_int = _upwind_advection_stretched(v_vel, w_vel, omega, y_t, z_t)
+        adv_int = _advection_stretched(
+            v_vel, w_vel, omega, nu_eff, y_t, z_t, scheme=advection_scheme
+        )
         res_int = diff_int - adv_int + src_int
 
-        r_t = sq_dy * (dtau * res_int) * sq_dz
+        r_t = sq_dy * (dtau_cur * res_int) * sq_dz
         d_om = (q_y @ ((q_y.T @ r_t @ q_z) / prec) @ q_z.T) / (sq_dy * sq_dz)
         omega[1:-1, 1:-1] = omega[1:-1, 1:-1] + d_om
 
@@ -650,15 +842,22 @@ def solve_duct_secondary_flow_stretched(
         psi[:, 0] = 0.0
         psi[:, -1] = 0.0
 
-        # Thom's 2nd-order no-slip wall vorticity boundary condition on stretched boundary spacings
-        om_b0 = -2.0 * psi[1, 1:-1] / (h_y0 * h_y0)
-        om_b1 = -2.0 * psi[-2, 1:-1] / (h_y1 * h_y1)
-        om_l0 = -2.0 * psi[1:-1, 1] / (h_z0 * h_z0)
-        om_l1 = -2.0 * psi[1:-1, -2] / (h_z1 * h_z1)
-        omega[0, 1:-1] = (1.0 - wall_relax) * omega[0, 1:-1] + wall_relax * om_b0
-        omega[-1, 1:-1] = (1.0 - wall_relax) * omega[-1, 1:-1] + wall_relax * om_b1
-        omega[1:-1, 0] = (1.0 - wall_relax) * omega[1:-1, 0] + wall_relax * om_l0
-        omega[1:-1, -1] = (1.0 - wall_relax) * omega[1:-1, -1] + wall_relax * om_l1
+        # No-slip wall vorticity boundary condition: 2nd-order Woods or 1st-order Thom
+        if wall_bc == "woods":
+            om_b0 = -3.0 * psi[1, 1:-1] / (h_y0 * h_y0) - 0.5 * omega[1, 1:-1]
+            om_b1 = -3.0 * psi[-2, 1:-1] / (h_y1 * h_y1) - 0.5 * omega[-2, 1:-1]
+            om_l0 = -3.0 * psi[1:-1, 1] / (h_z0 * h_z0) - 0.5 * omega[1:-1, 1]
+            om_l1 = -3.0 * psi[1:-1, -2] / (h_z1 * h_z1) - 0.5 * omega[1:-1, -2]
+        else:
+            om_b0 = -2.0 * psi[1, 1:-1] / (h_y0 * h_y0)
+            om_b1 = -2.0 * psi[-2, 1:-1] / (h_y1 * h_y1)
+            om_l0 = -2.0 * psi[1:-1, 1] / (h_z0 * h_z0)
+            om_l1 = -2.0 * psi[1:-1, -2] / (h_z1 * h_z1)
+
+        omega[0, 1:-1] = (1.0 - wall_relax_eff) * omega[0, 1:-1] + wall_relax_eff * om_b0
+        omega[-1, 1:-1] = (1.0 - wall_relax_eff) * omega[-1, 1:-1] + wall_relax_eff * om_b1
+        omega[1:-1, 0] = (1.0 - wall_relax_eff) * omega[1:-1, 0] + wall_relax_eff * om_l0
+        omega[1:-1, -1] = (1.0 - wall_relax_eff) * omega[1:-1, -1] + wall_relax_eff * om_l1
         omega[0, 0] = omega[0, -1] = omega[-1, 0] = omega[-1, -1] = 0.0
 
         v_vel = _diff1_nonuniform_axis1(psi, z_t)
@@ -683,10 +882,37 @@ def solve_duct_secondary_flow_stretched(
             ).tolist()
             rel_residual = rhs_norm_v / max(src_norm, 1e-12)
             wall_rel = wall_err_v / wall_scale_v
-            if not math.isfinite(rel_residual):
+
+            is_bad = (not math.isfinite(rel_residual)) or (not math.isfinite(wall_rel))
+            is_spike = (it > check_every) and (best_residual < float("inf")) and (
+                rel_residual > 5.0 * max(best_residual, 1e-2)
+            )
+            if is_bad or is_spike:
+                if backoffs < max_backoffs:
+                    backoffs += 1
+                    dtau_scale *= 0.5
+                    wall_relax_eff *= 0.5
+                    dtau_cur = dtau_scale * min(dt_base, dt_adv)
+                    prec = 1.0 - dtau_cur * nu_max * denom_lap
+                    if last_good is not None:
+                        omega, psi, v_vel, w_vel = (t.clone() for t in last_good)
+                    else:
+                        omega.zero_()
+                        psi.zero_()
+                        v_vel.zero_()
+                        w_vel.zero_()
+                    continue
+                diverged = True
+                term_reason = "diverged_nonfinite" if is_bad else "diverged_residual_growth"
                 break
+
+            if rel_residual < best_residual:
+                best_residual = rel_residual
+                last_good = (omega.clone(), psi.clone(), v_vel.clone(), w_vel.clone())
+
             if rel_residual < tol and wall_rel < max(tol * 20.0, 2e-4) and it >= 25:
                 converged = True
+                term_reason = "converged"
                 break
 
     return SecondaryFlowSolution(
@@ -700,6 +926,8 @@ def solve_duct_secondary_flow_stretched(
         converged=converged,
         final_pde_residual=rel_residual,
         coupled_closure_updates=0,
+        diverged=diverged,
+        termination_reason=term_reason,
     )
 
 

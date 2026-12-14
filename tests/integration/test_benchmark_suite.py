@@ -127,3 +127,43 @@ def test_benchmark_suite_runs_end_to_end_and_writes_provenance(tmp_path: Path) -
     assert saved["results"][1]["uq_coverage_95"] is not None
     md_text = (out_dir / "suite_summary.md").read_text(encoding="utf-8")
     assert "Gen 1 Ling" in md_text and "Gen 2 Wu UQ" in md_text
+
+
+def test_benchmark_suite_paired_stats_and_ci95() -> None:
+    """Multi-seed aggregation computes exact 95% Student-t CI and paired permutation p-value."""
+    from src.pipelines.benchmark_suite import _aggregate_multiseed_rows
+
+    seeds = [42, 123, 7, 2024, 99]
+    base_rmse = [0.230, 0.226, 0.228, 0.229, 0.225]
+    impr_rmse = [0.200, 0.198, 0.201, 0.199, 0.197]
+    rows = []
+    for label, vals in (("Gen 1a", base_rmse), ("Gen 2c", impr_rmse)):
+        for s, v in zip(seeds, vals, strict=True):
+            rows.append(
+                {
+                    "label": label,
+                    "generation": "gen",
+                    "model": "m",
+                    "invariant_set": "wu47",
+                    "seed": s,
+                    "rmse_frobenius": v,
+                    "rmse_reduction_vs_boussinesq_pct": (1.0 - v / 0.277) * 100.0,
+                    "rmse_reduction_vs_sst_pct": None,
+                    "r2_b22_minus_b33": 0.5,
+                    "b_opt_lin_rmse": None,
+                    "b_perp_rmse": None,
+                    "pred_explicit_anisotropy_ratio": None,
+                    "uq_coverage_68": None,
+                    "uq_coverage_95": None,
+                    "uq_calibration_ece": None,
+                    "uq_conformal_coverage_95": None,
+                    "uq_conformal_ece": None,
+                    "uq_error_corr": None,
+                }
+            )
+    agg = _aggregate_multiseed_rows(rows)
+    assert len(agg) == 2
+    assert agg[0]["rmse_frobenius_ci95"] > 0.0
+    # 5 paired seeds all strictly negative -> exact 2-sided sign-flip p = 2 / 2^5 = 0.0625
+    assert abs(agg[1]["paired_perm_p_vs_first"] - 0.0625) < 1e-12
+    assert agg[1]["paired_t_stat_vs_first"] < -10.0

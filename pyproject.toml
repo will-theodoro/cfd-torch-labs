@@ -1,3 +1,7 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "cfd-torch-labs"
 version = "0.1.0"
@@ -16,12 +20,18 @@ dependencies = [
 docs = [
     "markdown>=3.6",
 ]
+notebooks = [
+    "jupyterlab>=4.0",
+]
 
 [dependency-groups]
 dev = [
     "pytest>=8.0",
     "ruff>=0.6.0",
 ]
+
+[tool.setuptools.packages.find]
+include = ["src*"]
 
 [tool.uv]
 package = false
