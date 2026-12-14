@@ -179,3 +179,67 @@ def test_preload_policy_and_val_epoch_parity() -> None:
     )
     assert abs(fast_mse - ref_mse) < 1e-12
     assert abs(fast_viol - ref_viol) < 1e-12
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA GPU required for VRAM budget test")
+def test_tbnn_cuda_vram_budget(tmp_path: Path, cuda_vram_guard) -> None:
+    """Block CUDA VRAM regressions and cross-run memory leaks across sequential train_tbnn runs."""
+    cfg = tbnn_config_from_dict(
+        {
+            "experiment_name": "cuda_vram_budget_duct",
+            "seed": 42,
+            "dataset": {
+                "source": "synthetic_duct",
+                "train_reynolds": [1800.0, 2600.0, 3500.0],
+                "val_reynolds": [2200.0],
+                "test_reynolds": [2000.0],
+                "synthetic_grid_size": 48,
+            },
+            "features": {"scaling": "wu2018", "invariant_set": "wu47", "invariant_norm": "rational"},
+            "model": {
+                "name": "ensemble_tbnn",
+                "hidden_dim": 64,
+                "num_blocks": 3,
+                "activation": "silu",
+                "ensemble_size": 5,
+            },
+            "training": {
+                "epochs": 6,
+                "batch_size": 512,
+                "lr": 1e-3,
+                "lambda_realizability": 0.5,
+                "log_every": 6,
+                "preload_to_device": True,
+                "run_aposteriori_solver": False,
+            },
+        }
+    )
+
+    cuda_vram_guard.reset_peak()
+    train_tbnn(cfg, device_str="cuda", run_dir=tmp_path / "run_1", skip_eval=False)
+    r1 = cuda_vram_guard.snapshot("round_1")
+
+    cuda_vram_guard.reset_peak()
+    train_tbnn(cfg, device_str="cuda", run_dir=tmp_path / "run_2", skip_eval=False)
+    r2 = cuda_vram_guard.snapshot("round_2")
+
+    print("\n" + cuda_vram_guard.format_summary("test_tbnn_cuda_vram_budget"))
+
+    # (a) Safe VRAM budget ceiling (<= 512 MiB allocated for 48x48 duct TBNN ensemble; catches
+    #     both tensor retention and CUDA cuSOLVER eigvalsh workspace regressions > 680 MiB)
+    max_peak_alloc_mib = max(r1.peak_allocated_mib, r2.peak_allocated_mib)
+    assert max_peak_alloc_mib <= 512.0, (
+        f"Peak CUDA allocated VRAM exceeded 512 MiB budget: {max_peak_alloc_mib:.2f} MiB"
+    )
+
+    # (b) Zero leak between round 1 and round 2: allocated memory returns near 0 and does not grow
+    assert r1.allocated_mib <= 16.0, f"Residual allocated VRAM after round 1: {r1.allocated_mib:.2f} MiB"
+    assert r2.allocated_mib <= 16.0, f"Residual allocated VRAM after round 2: {r2.allocated_mib:.2f} MiB"
+    assert (r2.allocated_mib - r1.allocated_mib) <= 1.0, (
+        f"Cumulative VRAM leak detected across rounds: "
+        f"r1={r1.allocated_mib:.2f} MiB -> r2={r2.allocated_mib:.2f} MiB"
+    )
+    assert (r2.peak_allocated_mib - r1.peak_allocated_mib) <= 32.0, (
+        f"Peak allocated VRAM grew across sequential runs: "
+        f"r1={r1.peak_allocated_mib:.2f} MiB -> r2={r2.peak_allocated_mib:.2f} MiB"
+    )

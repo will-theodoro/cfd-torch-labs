@@ -15,6 +15,142 @@ import torch
 _SQRT3_OVER_2 = math.sqrt(3.0) / 2.0
 
 
+class _SymEigvalsh3x3(torch.autograd.Function):
+    """Exact closed-form 3x3 symmetric eigensolver (Smith 1961 / Kopp 2008) with spectral backward.
+
+    Eliminates PyTorch CUDA cuSOLVER ``syevjBatched`` workspace blowup (~265 KiB per 3x3 matrix,
+    which reaches >4 GiB for a single 16k-cell validation batch) while preserving exact descending
+    eigenvalues and NaN-free Cayley-Hamilton spectral projector gradients across distinct,
+    axisymmetric (1C/2C), and degenerate isotropic (3C) states.
+    """
+
+    @staticmethod
+    def forward(ctx: torch.autograd.function.FunctionCtx, a: torch.Tensor) -> torch.Tensor:
+        orig_dtype = a.dtype
+        work_dtype = torch.float32 if a.device.type == "mps" else torch.float64
+        x = 0.5 * (a + a.transpose(-1, -2)).to(work_dtype)
+
+        a00, a01, a02 = x[..., 0, 0], x[..., 0, 1], x[..., 0, 2]
+        a11, a12, a22 = x[..., 1, 1], x[..., 1, 2], x[..., 2, 2]
+
+        q = (a00 + a11 + a22) / 3.0
+        d00, d11, d22 = a00 - q, a11 - q, a22 - q
+        p2 = (
+            d00 * d00 + d11 * d11 + d22 * d22 + 2.0 * (a01 * a01 + a02 * a02 + a12 * a12)
+        ) / 6.0
+        p = torch.sqrt(p2.clamp_min(0.0))
+
+        iso_tol = 1.0e-15 if work_dtype == torch.float64 else 1.0e-7
+        iso = p <= iso_tol
+        p_safe = torch.where(iso, torch.ones_like(p), p)
+        inv_p = 1.0 / p_safe
+
+        b00, b11, b22 = d00 * inv_p, d11 * inv_p, d22 * inv_p
+        b01, b02, b12 = a01 * inv_p, a02 * inv_p, a12 * inv_p
+        det_b = (
+            b00 * (b11 * b22 - b12 * b12)
+            - b01 * (b01 * b22 - b12 * b02)
+            + b02 * (b01 * b12 - b11 * b02)
+        )
+        r = (0.5 * det_b).clamp(-1.0, 1.0)
+        phi = torch.acos(r) / 3.0
+        cos_phi = torch.cos(phi)
+        sin_phi = torch.sin(phi)
+
+        # cos(phi + 2*pi/3) = -0.5*cos(phi) - (sqrt(3)/2)*sin(phi) (exact at phi=0 and pi/3)
+        l1 = q + 2.0 * p * cos_phi
+        l3 = q + 2.0 * p * (-0.5 * cos_phi - _SQRT3_OVER_2 * sin_phi)
+        l2 = 3.0 * q - l1 - l3
+
+        l1 = torch.where(iso, q, l1)
+        l2 = torch.where(iso, q, l2)
+        l3 = torch.where(iso, q, l3)
+        eigs = torch.stack([l1, l2, l3], dim=-1)
+
+        ctx.save_for_backward(x, eigs)
+        ctx.orig_dtype = orig_dtype  # type: ignore[attr-defined]
+        return eigs.to(orig_dtype)
+
+    @staticmethod
+    def backward(
+        ctx: torch.autograd.function.FunctionCtx, grad_eigs: torch.Tensor
+    ) -> torch.Tensor:
+        x, eigs = ctx.saved_tensors  # type: ignore[attr-defined]
+        work_dtype = x.dtype
+        g = grad_eigs.to(work_dtype)
+        l1, l2, l3 = eigs[..., 0], eigs[..., 1], eigs[..., 2]
+        g1, g2, g3 = g[..., 0], g[..., 1], g[..., 2]
+
+        eye = torch.eye(3, device=x.device, dtype=work_dtype).expand_as(x)
+        scale = (l1 - l3).clamp_min(1.0)
+        tol = (1.0e-9 if work_dtype == torch.float64 else 1.0e-5) * scale
+
+        d12 = l1 - l2
+        d23 = l2 - l3
+        d13 = l1 - l3
+        deg12 = d12 <= tol
+        deg23 = d23 <= tol
+        iso = deg12 & deg23
+        axi12 = deg12 & (~deg23)
+        axi23 = (~deg12) & deg23
+
+        m1 = x - l1.unsqueeze(-1).unsqueeze(-1) * eye
+        m2 = x - l2.unsqueeze(-1).unsqueeze(-1) * eye
+        m3 = x - l3.unsqueeze(-1).unsqueeze(-1) * eye
+
+        # Distinct eigenvalues: Cayley-Hamilton rank-1 spectral projectors P_alpha
+        den1 = torch.where(deg12 | iso, torch.ones_like(d12), d12 * d13)
+        den2 = torch.where(deg12 | deg23, torch.ones_like(d12), (-d12) * d23)
+        den3 = torch.where(deg23 | iso, torch.ones_like(d23), (-d13) * (-d23))
+        p1 = (m2 @ m3) / den1.unsqueeze(-1).unsqueeze(-1)
+        p2 = (m1 @ m3) / den2.unsqueeze(-1).unsqueeze(-1)
+        p3 = (m1 @ m2) / den3.unsqueeze(-1).unsqueeze(-1)
+        grad_distinct = (
+            g1.unsqueeze(-1).unsqueeze(-1) * p1
+            + g2.unsqueeze(-1).unsqueeze(-1) * p2
+            + g3.unsqueeze(-1).unsqueeze(-1) * p3
+        )
+
+        # Axisymmetric l1 == l2 > l3: P3 = (X - l1 I)/(l3 - l1), P12 = I - P3
+        den_a12 = torch.where(axi12, l3 - l1, torch.ones_like(d13))
+        p3_a12 = m1 / den_a12.unsqueeze(-1).unsqueeze(-1)
+        g12_avg = 0.5 * (g1 + g2)
+        grad_a12 = (
+            g12_avg.unsqueeze(-1).unsqueeze(-1) * (eye - p3_a12)
+            + g3.unsqueeze(-1).unsqueeze(-1) * p3_a12
+        )
+
+        # Axisymmetric l1 > l2 == l3: P1 = (X - l3 I)/(l1 - l3), P23 = I - P1
+        den_a23 = torch.where(axi23, l1 - l3, torch.ones_like(d13))
+        p1_a23 = m3 / den_a23.unsqueeze(-1).unsqueeze(-1)
+        g23_avg = 0.5 * (g2 + g3)
+        grad_a23 = (
+            g1.unsqueeze(-1).unsqueeze(-1) * p1_a23
+            + g23_avg.unsqueeze(-1).unsqueeze(-1) * (eye - p1_a23)
+        )
+
+        # Isotropic l1 == l2 == l3: smooth subgradient ((g1 + g2 + g3) / 3) * I
+        g_iso = ((g1 + g2 + g3) / 3.0).unsqueeze(-1).unsqueeze(-1) * eye
+
+        grad_x = torch.where(
+            iso.unsqueeze(-1).unsqueeze(-1),
+            g_iso,
+            torch.where(
+                axi12.unsqueeze(-1).unsqueeze(-1),
+                grad_a12,
+                torch.where(axi23.unsqueeze(-1).unsqueeze(-1), grad_a23, grad_distinct),
+            ),
+        )
+        grad_x = 0.5 * (grad_x + grad_x.transpose(-1, -2))
+        return grad_x.to(ctx.orig_dtype)  # type: ignore[attr-defined]
+
+
+def anisotropy_eigenvalues_analytical(b_tensor: torch.Tensor) -> torch.Tensor:
+    """Closed-form 3x3 symmetric eigenvalues (descending) without cuSOLVER workspace bloat."""
+    out: torch.Tensor = _SymEigvalsh3x3.apply(b_tensor)
+    return out
+
+
 def anisotropy_from_reynolds_stress(
     reynolds_stress: torch.Tensor,
     k: torch.Tensor | None = None,
@@ -42,9 +178,12 @@ def reynolds_stress_from_anisotropy(
 def anisotropy_eigenvalues(b_tensor: torch.Tensor) -> torch.Tensor:
     """Return sorted eigenvalues (lambda_1 >= lambda_2 >= lambda_3) of symmetric b_ij.
 
-    Symmetrizes the input explicitly before calling ``torch.linalg.eigvalsh`` to guard
-    against floating-point asymmetry.
+    Symmetrizes the input explicitly to guard against floating-point asymmetry. On CUDA,
+    uses the closed-form 3x3 symmetric eigensolver (:func:`anisotropy_eigenvalues_analytical`)
+    to avoid PyTorch/cuSOLVER ``syevjBatched`` workspace blowup (~265 KiB per 3x3 matrix).
     """
+    if b_tensor.device.type == "cuda":
+        return anisotropy_eigenvalues_analytical(b_tensor)
     b_sym = 0.5 * (b_tensor + b_tensor.transpose(-1, -2))
     eigs_asc = torch.linalg.eigvalsh(b_sym)
     return torch.flip(eigs_asc, dims=(-1,))
