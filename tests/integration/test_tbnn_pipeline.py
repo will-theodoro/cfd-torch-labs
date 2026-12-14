@@ -143,3 +143,103 @@ def test_unified_runner_list_methods(capsys: pytest.CaptureFixture[str]) -> None
     assert "pinn" in captured
     assert "tbnn" in captured
     assert "ling_tbnn" in captured
+
+
+def test_preload_policy_and_val_epoch_parity() -> None:
+    """Verify VRAM preload guard (CPU-safe) and exact parity of _evaluate_val_epoch."""
+    from src.models.turbulence import LingTBNN
+    from src.physics.turbulence.realizability import realizability_violation_rate
+    from src.pipelines.tbnn_runner import (
+        _evaluate_val_epoch,
+        _predict_dataset,
+        _should_preload_to_device,
+    )
+
+    dummy = (torch.zeros((32, 5)), torch.zeros((32, 10, 3, 3)))
+    assert _should_preload_to_device(dummy, torch.device("cpu"), override=None) is False
+    assert _should_preload_to_device(dummy, torch.device("cpu"), override=True) is False
+    assert _should_preload_to_device(dummy, torch.device("cuda"), override=False) is False
+    assert _should_preload_to_device(dummy, torch.device("cuda"), override=True) is True
+
+    torch.manual_seed(7)
+    model = LingTBNN(n_invariants=5, n_basis=10, hidden_dim=16, num_layers=2).double()
+    inv = torch.randn((128, 5), dtype=torch.float64)
+    bas = torch.randn((128, 10, 3, 3), dtype=torch.float64)
+    bas = 0.5 * (bas + bas.transpose(-1, -2))
+    b_ref = torch.randn((128, 3, 3), dtype=torch.float64)
+    k = torch.ones((128,), dtype=torch.float64)
+    ds = torch.utils.data.TensorDataset(inv, bas, b_ref, k)
+
+    ref_out = _predict_dataset(model, ds, device=torch.device("cpu"), enforce_realizability=False)
+    ref_mse = float(torch.mean((ref_out["b_pred"] - ref_out["b_ref"]) ** 2).item())
+    ref_viol = realizability_violation_rate(ref_out["b_pred"])
+
+    fast_mse, fast_viol = _evaluate_val_epoch(
+        model, inv, bas, b_ref, device=torch.device("cpu"), batch_size=32
+    )
+    assert abs(fast_mse - ref_mse) < 1e-12
+    assert abs(fast_viol - ref_viol) < 1e-12
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA GPU required for VRAM budget test")
+def test_tbnn_cuda_vram_budget(tmp_path: Path, cuda_vram_guard) -> None:
+    """Block CUDA VRAM regressions and cross-run memory leaks across sequential train_tbnn runs."""
+    cfg = tbnn_config_from_dict(
+        {
+            "experiment_name": "cuda_vram_budget_duct",
+            "seed": 42,
+            "dataset": {
+                "source": "synthetic_duct",
+                "train_reynolds": [1800.0, 2600.0, 3500.0],
+                "val_reynolds": [2200.0],
+                "test_reynolds": [2000.0],
+                "synthetic_grid_size": 48,
+            },
+            "features": {"scaling": "wu2018", "invariant_set": "wu47", "invariant_norm": "rational"},
+            "model": {
+                "name": "ensemble_tbnn",
+                "hidden_dim": 64,
+                "num_blocks": 3,
+                "activation": "silu",
+                "ensemble_size": 5,
+            },
+            "training": {
+                "epochs": 6,
+                "batch_size": 512,
+                "lr": 1e-3,
+                "lambda_realizability": 0.5,
+                "log_every": 6,
+                "preload_to_device": True,
+                "run_aposteriori_solver": False,
+            },
+        }
+    )
+
+    cuda_vram_guard.reset_peak()
+    train_tbnn(cfg, device_str="cuda", run_dir=tmp_path / "run_1", skip_eval=False)
+    r1 = cuda_vram_guard.snapshot("round_1")
+
+    cuda_vram_guard.reset_peak()
+    train_tbnn(cfg, device_str="cuda", run_dir=tmp_path / "run_2", skip_eval=False)
+    r2 = cuda_vram_guard.snapshot("round_2")
+
+    print("\n" + cuda_vram_guard.format_summary("test_tbnn_cuda_vram_budget"))
+
+    # (a) Safe VRAM budget ceiling (<= 512 MiB allocated for 48x48 duct TBNN ensemble; catches
+    #     both tensor retention and CUDA cuSOLVER eigvalsh workspace regressions > 680 MiB)
+    max_peak_alloc_mib = max(r1.peak_allocated_mib, r2.peak_allocated_mib)
+    assert max_peak_alloc_mib <= 512.0, (
+        f"Peak CUDA allocated VRAM exceeded 512 MiB budget: {max_peak_alloc_mib:.2f} MiB"
+    )
+
+    # (b) Zero leak between round 1 and round 2: allocated memory returns near 0 and does not grow
+    assert r1.allocated_mib <= 16.0, f"Residual allocated VRAM after round 1: {r1.allocated_mib:.2f} MiB"
+    assert r2.allocated_mib <= 16.0, f"Residual allocated VRAM after round 2: {r2.allocated_mib:.2f} MiB"
+    assert (r2.allocated_mib - r1.allocated_mib) <= 1.0, (
+        f"Cumulative VRAM leak detected across rounds: "
+        f"r1={r1.allocated_mib:.2f} MiB -> r2={r2.allocated_mib:.2f} MiB"
+    )
+    assert (r2.peak_allocated_mib - r1.peak_allocated_mib) <= 32.0, (
+        f"Peak allocated VRAM grew across sequential runs: "
+        f"r1={r1.peak_allocated_mib:.2f} MiB -> r2={r2.peak_allocated_mib:.2f} MiB"
+    )

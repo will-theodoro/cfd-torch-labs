@@ -8,6 +8,7 @@ import torch
 
 from src.physics.turbulence.realizability import (
     anisotropy_eigenvalues,
+    anisotropy_eigenvalues_analytical,
     anisotropy_from_reynolds_stress,
     barycentric_coordinates,
     barycentric_triangle_xy,
@@ -82,3 +83,42 @@ def test_reynolds_stress_anisotropy_roundtrip() -> None:
     assert torch.all(is_realizable(b))
     r_reconstructed = reynolds_stress_from_anisotropy(b, k=k)
     assert torch.allclose(r_reconstructed, r_stress, atol=1e-12)
+
+
+def test_analytical_3x3_eigenvalues_parity_o3_and_degenerate_gradients() -> None:
+    """Verify closed-form 3x3 eigensolver in float32/float64: parity, O(3), and NaN-free grads."""
+    torch.manual_seed(0)
+    for dtype, atol in ((torch.float64, 1e-13), (torch.float32, 1e-6)):
+        raw = torch.randn((64, 3, 3), dtype=dtype)
+        sym = 0.5 * (raw + raw.transpose(-1, -2))
+        eigs_ref = torch.flip(torch.linalg.eigvalsh(sym), dims=(-1,))
+        eigs_ana = anisotropy_eigenvalues_analytical(sym)
+        assert eigs_ana.dtype == dtype
+        assert torch.allclose(eigs_ana, eigs_ref, atol=atol)
+
+        # Static O(3) invariance (proper rotation + reflection)
+        q, _ = torch.linalg.qr(torch.randn((3, 3), dtype=dtype))
+        q_refl = q.clone()
+        q_refl[:, 0] *= -1.0
+        for rot in (q, q_refl):
+            sym_rot = rot @ sym @ rot.transpose(-1, -2)
+            assert torch.allclose(anisotropy_eigenvalues_analytical(sym_rot), eigs_ana, atol=atol)
+
+    # Exact gradcheck in float64 on non-degenerate symmetric tensors
+    a_gc = torch.randn((4, 3, 3), dtype=torch.float64, requires_grad=True)
+    assert torch.autograd.gradcheck(anisotropy_eigenvalues_analytical, (a_gc,), eps=1e-6, atol=1e-8)
+
+    # Degenerate states (3C isotropic, 1C/2C axisymmetric, unrealizable axisymmetric): finite grads
+    for diag in (
+        [0.0, 0.0, 0.0],
+        [2.0 / 3.0, -1.0 / 3.0, -1.0 / 3.0],
+        [1.0 / 6.0, 1.0 / 6.0, -1.0 / 3.0],
+        [1.0, -0.5, -0.5],
+        [0.5, 0.5, -1.0],
+    ):
+        b_deg = torch.diag(torch.tensor(diag, dtype=torch.float64)).unsqueeze(0).requires_grad_(True)
+        eigs = anisotropy_eigenvalues_analytical(b_deg)
+        loss = (torch.relu(-1.0 / 3.0 - eigs) ** 2 + torch.relu(eigs - 2.0 / 3.0) ** 2).mean()
+        loss.backward()
+        assert b_deg.grad is not None
+        assert torch.isfinite(b_deg.grad).all()
