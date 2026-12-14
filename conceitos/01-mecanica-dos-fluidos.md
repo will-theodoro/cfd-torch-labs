@@ -452,7 +452,7 @@ A soma é sobre as faces $f$ da célula (área $A_f$, normal $\mathbf{n}$). A co
 | $\nu_t$ | viscosidade turbulenta | $C_\mu k^2/\varepsilon$, ou o campo `nut` | dataset |
 | $\tau_w, u_\tau$ | atrito na parede | gradiente de $\bar{U}$ na parede, ou balanço de forças (§3.3) | **não calculado neste projeto** |
 | $y^+$ | distância em unidades de parede | $y u_\tau/\nu$; o `REF.csv` original da Kaggle tem a coluna `REF_yplus` (não copiada para `processed/`) | **não verificado** |
-| $\lambda_\alpha(b)$ | autovalores de $b$ | `torch.linalg.eigvalsh` diferenciável (PyTorch) e núcleo Rust previsto em `cfd-kernels-rs` | `src/physics/turbulence/realizability.py` |
+| $\lambda_\alpha(b)$ | autovalores de $b$ | eigensolver analítico fechado $3\times 3$ (Smith 1961 / Kopp 2008) com *backward* espectral via Cayley–Hamilton (`anisotropy_eigenvalues_analytical`) e núcleo Rust em `cfd-kernels-rs` | `src/physics/turbulence/realizability.py` |
 | $C_{1c}, C_{2c}, C_{3c}$ | coordenadas baricêntricas | §8.3 + projeção 2D no triângulo equilátero | `src/physics/turbulence/realizability.py` |
 
 **Conferência numérica** [M]. No caso $Re = 3500$, calculou-se $b$ a partir de `reynolds_stress` e `k_ref` pela definição do §8.1 e comparou-se com `b_ref`: a diferença máxima foi $3{,}5 \times 10^{-3}$ (mediana $5 \times 10^{-6}$), no ponto de menor $k$ ($6 \times 10^{-5}$), um ponto próximo à parede onde a divisão por $k$ amplifica a precisão simples dos arquivos. O traço de $\overline{u'_i u'_j}$ confere com $2k$ a $5 \times 10^{-6}$ em termos relativos. A causa do desvio máximo foi **atribuída** à precisão numérica; não foi investigada.
