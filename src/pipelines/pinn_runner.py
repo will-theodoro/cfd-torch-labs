@@ -24,6 +24,7 @@ from src.utils.reproducibility import (
     resolve_dtype,
     set_seed,
 )
+from src.utils.telemetry import HardwareTelemetry, save_telemetry
 
 
 def compute_total_loss(
@@ -191,7 +192,16 @@ def train_pinn(
     best_state: dict[str, torch.Tensor] | None = None
     metrics: dict[str, Any] | None = None
 
+    telemetry = HardwareTelemetry(
+        device=device,
+        dtype=dtype,
+        label="pinn",
+        track_tracemalloc=True,
+        reset_cuda_peak=True,
+    )
+
     try:
+        telemetry.start()
         t_start = time.perf_counter()
 
         # ------------------------------------------------------------------
@@ -249,6 +259,7 @@ def train_pinn(
                 if epoch == 1 or epoch % log_every == 0 or epoch == adam_cfg.epochs:
                     lr_now = optimizer.param_groups[0]["lr"]
                     history.append({"stage": "adam", "step": epoch, "lr": lr_now, **terms})
+                    telemetry.record_epoch(epoch, sync_cuda=False)
                     print(
                         f"[Adam {epoch:05d}/{adam_cfg.epochs}] "
                         f"Total: {terms['total']:.3e} | Mom: {terms['pde_mom']:.3e} | "
@@ -344,9 +355,26 @@ def train_pinn(
                 f"Cont: {final_terms['pde_cont']:.3e} | BC: {final_terms['bc']:.3e}"
             )
 
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
         elapsed = time.perf_counter() - t_start
         metadata["training_time_seconds"] = round(elapsed, 3)
         metadata["best_loss"] = float(best_loss)
+        pinn_epochs = int(adam_cfg.epochs)
+        pinn_ms_per_epoch = (elapsed * 1000.0) / pinn_epochs if pinn_epochs > 0 else None
+        pinn_train_stage: dict[str, Any] = {
+            "wall_time_s": round(elapsed, 4),
+            "adam_epochs": pinn_epochs,
+            "ms_per_epoch": round(pinn_ms_per_epoch, 4) if pinn_ms_per_epoch is not None else None,
+        }
+        if device.type == "cuda":
+            pinn_train_stage["peak_vram_mb"] = round(
+                float(torch.cuda.max_memory_allocated(device)) / (1024.0 * 1024.0), 4
+            )
+            pinn_train_stage["reserved_vram_mb"] = round(
+                float(torch.cuda.max_memory_reserved(device)) / (1024.0 * 1024.0), 4
+            )
+        telemetry.record_stage("training", pinn_train_stage)
 
         _save_checkpoint(ckpt_dir / "last.pt", model, cfg, best_loss, stage="final")
         if best_state is not None:
@@ -361,14 +389,22 @@ def train_pinn(
 
         if not skip_eval:
             print("[cfd-torch-labs] Running post-training CFD diagnostics & benchmarks...")
-            metrics = evaluate_experiment(
-                model=model,
-                cfg=cfg,
-                run_dir=out_dir,
+            with HardwareTelemetry(
                 device=device,
                 dtype=dtype,
-                history=history,
-            )
+                label="pinn_eval",
+                track_tracemalloc=True,
+                reset_cuda_peak=False,
+            ) as eval_tel:
+                metrics = evaluate_experiment(
+                    model=model,
+                    cfg=cfg,
+                    run_dir=out_dir,
+                    device=device,
+                    dtype=dtype,
+                    history=history,
+                )
+            telemetry.record_stage("evaluation", eval_tel.report)
             if "ghia_1982" in metrics:
                 g = metrics["ghia_1982"]
                 print(
@@ -379,7 +415,16 @@ def train_pinn(
                     f"psi_min={metrics['primary_vortex']['psi_min']:.5f}"
                 )
             print(f"[cfd-torch-labs] Artifacts saved under: {out_dir}")
+
+        telemetry.set_num_epochs(pinn_epochs)
+        tel_report = telemetry.stop()
+        if pinn_ms_per_epoch is not None:
+            tel_report["ms_per_epoch"] = round(pinn_ms_per_epoch, 4)
+        save_telemetry(out_dir / "hardware_telemetry.json", tel_report)
+        print(telemetry.format_summary(tel_report), flush=True)
     finally:
+        if telemetry.is_active:
+            telemetry.stop()
         if device.type == "cuda":
             gc.collect()
             torch.cuda.empty_cache()

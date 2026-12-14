@@ -111,7 +111,22 @@ def test_tbnn_end_to_end_smoke(tmp_path: Path, model_name: str) -> None:
     assert "overall_test" in metrics
     assert (run_dir / "config.yaml").exists()
     assert (run_dir / "metadata.json").exists()
+    assert (run_dir / "hardware_telemetry.json").exists()
     assert (run_dir / "feature_stats.json").exists()
+    tel = json.loads((run_dir / "hardware_telemetry.json").read_text(encoding="utf-8"))
+    for key in (
+        "device",
+        "dtype",
+        "wall_time_s",
+        "ms_per_epoch",
+        "peak_vram_mb",
+        "reserved_vram_mb",
+        "peak_cpu_alloc_mb",
+        "cpu_rss_delta_mb",
+    ):
+        assert key in tel
+    assert tel["wall_time_s"] >= 0.0
+    assert tel["ms_per_epoch"] > 0.0
     assert (run_dir / "metrics.json").exists()
     assert (run_dir / "predictions.npz").exists()
     assert (run_dir / "checkpoints" / "best.pt").exists()
@@ -244,3 +259,64 @@ def test_tbnn_cuda_vram_budget(tmp_path: Path, cuda_vram_guard) -> None:
         f"Peak allocated VRAM grew across sequential runs: "
         f"r1={r1.peak_allocated_mib:.2f} MiB -> r2={r2.peak_allocated_mib:.2f} MiB"
     )
+
+
+def test_tbnn_cpu_memory_stability_multi_epoch(tmp_path: Path) -> None:
+    """Verify multi-epoch CPU TBNN training shows no autograd retention or anomalous RAM growth."""
+    cfg = tbnn_config_from_dict(
+        {
+            "experiment_name": "cpu_mem_stability_duct",
+            "seed": 11,
+            "dataset": {
+                "source": "synthetic_duct",
+                "train_reynolds": [1800.0, 2600.0],
+                "val_reynolds": [2200.0],
+                "test_reynolds": [2000.0],
+                "synthetic_grid_size": 20,
+            },
+            "features": {"scaling": "wu2018", "invariant_set": "pope5", "invariant_norm": "rational"},
+            "model": {
+                "name": "residual_tbnn",
+                "hidden_dim": 32,
+                "num_blocks": 2,
+                "activation": "silu",
+            },
+            "training": {
+                "epochs": 12,
+                "batch_size": 128,
+                "lr": 1e-3,
+                "lambda_realizability": 0.25,
+                "log_every": 12,
+                "run_aposteriori_solver": False,
+            },
+        }
+    )
+
+    run_dir = tmp_path / "cpu_stability"
+    train_tbnn(cfg, device_str="cpu", run_dir=run_dir, skip_eval=True)
+    tel_path = run_dir / "hardware_telemetry.json"
+    assert tel_path.exists()
+    tel = json.loads(tel_path.read_text(encoding="utf-8"))
+
+    assert tel["device"] == "cpu"
+    assert tel["epochs_recorded"] == 12
+    assert tel["ms_per_epoch"] is not None and tel["ms_per_epoch"] > 0.0
+    assert tel["peak_vram_mb"] == 0.0
+    assert tel["peak_cpu_alloc_mb"] < 128.0
+    assert tel["cpu_rss_monotonic_growth"] is False
+
+    # Check Python traced allocation stays bounded between early and late epochs (no graph leak)
+    samples = tel["epoch_samples"]
+    assert len(samples) == 12
+    allocs = [float(s["cpu_alloc_mb"]) for s in samples if s.get("cpu_alloc_mb") is not None]
+    if len(allocs) >= 6:
+        early_max = max(allocs[:4])
+        late_max = max(allocs[-4:])
+        assert (late_max - early_max) < 16.0, (
+            f"Unexpected Python memory growth across epochs: early={early_max:.2f} MiB, "
+            f"late={late_max:.2f} MiB"
+        )
+    if tel["rss_slope_mb_per_epoch"] is not None:
+        assert tel["rss_slope_mb_per_epoch"] < 2.0, (
+            f"Anomalous CPU RSS slope: {tel['rss_slope_mb_per_epoch']:.3f} MiB/epoch"
+        )

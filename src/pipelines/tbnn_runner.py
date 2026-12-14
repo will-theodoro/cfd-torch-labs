@@ -82,6 +82,7 @@ from src.utils.tbnn_visualization import (
     plot_uq_diagnostics,
     plot_uq_reliability_diagram,
 )
+from src.utils.telemetry import HardwareTelemetry, save_telemetry
 
 
 def build_tbnn_model(cfg: TBNNExperimentConfig) -> BaseTBNN:
@@ -1050,9 +1051,16 @@ def train_tbnn(
     scheduler: torch.optim.lr_scheduler.LRScheduler | None = None
     metrics: dict[str, Any] | None = None
 
+    telemetry = HardwareTelemetry(
+        device=device,
+        dtype=dtype,
+        label="tbnn",
+        track_tracemalloc=True,
+        reset_cuda_peak=True,
+    )
+
     try:
-        if device.type == "cuda":
-            torch.cuda.synchronize(device)
+        telemetry.start()
         t_start = time.perf_counter()
 
         if trainable_params and cfg.training.epochs > 0:
@@ -1240,6 +1248,7 @@ def train_tbnn(
                         "lr": lr_now,
                     }
                 )
+                telemetry.record_epoch(epoch, sync_cuda=False)
 
                 if epoch == 1 or epoch % cfg.training.log_every == 0 or epoch == cfg.training.epochs:
                     print(
@@ -1254,6 +1263,21 @@ def train_tbnn(
         elapsed = time.perf_counter() - t_start
         metadata["training_time_seconds"] = round(elapsed, 3)
         metadata["best_val_mse"] = float(best_val_loss)
+        train_epochs = int(cfg.training.epochs) if trainable_params else 0
+        train_ms_per_epoch = (elapsed * 1000.0) / train_epochs if train_epochs > 0 else None
+        train_stage_report: dict[str, Any] = {
+            "wall_time_s": round(elapsed, 4),
+            "epochs": train_epochs,
+            "ms_per_epoch": round(train_ms_per_epoch, 4) if train_ms_per_epoch is not None else None,
+        }
+        if device.type == "cuda":
+            train_stage_report["peak_vram_mb"] = round(
+                float(torch.cuda.max_memory_allocated(device)) / (1024.0 * 1024.0), 4
+            )
+            train_stage_report["reserved_vram_mb"] = round(
+                float(torch.cuda.max_memory_reserved(device)) / (1024.0 * 1024.0), 4
+            )
+        telemetry.record_stage("training", train_stage_report)
 
         # Release training/validation VRAM buffers and optimizer state before post-training eval
         train_inv_d = train_basis_d = train_b_ref_d = None
@@ -1278,17 +1302,25 @@ def train_tbnn(
         (out_dir / "metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
 
         if not skip_eval:
-            metrics = evaluate_tbnn_cases(
-                model=model,
-                test_cases=test_cases,
-                cfg=cfg,
-                feature_stats=feature_stats,
-                run_dir=out_dir,
+            with HardwareTelemetry(
                 device=device,
                 dtype=dtype,
-                history=history,
-                val_cases=val_cases,
-            )
+                label="tbnn_eval",
+                track_tracemalloc=True,
+                reset_cuda_peak=False,
+            ) as eval_tel:
+                metrics = evaluate_tbnn_cases(
+                    model=model,
+                    test_cases=test_cases,
+                    cfg=cfg,
+                    feature_stats=feature_stats,
+                    run_dir=out_dir,
+                    device=device,
+                    dtype=dtype,
+                    history=history,
+                    val_cases=val_cases,
+                )
+            telemetry.record_stage("evaluation", eval_tel.report)
             ov = metrics["overall_test"]
             bous = ov["boussinesq_baseline"]
             msg = (
@@ -1357,7 +1389,16 @@ def train_tbnn(
                             flush=True,
                         )
             print(f"[cfd-torch-labs:tbnn] Artifacts saved under: {out_dir}", flush=True)
+
+        telemetry.set_num_epochs(train_epochs)
+        tel_report = telemetry.stop()
+        if train_ms_per_epoch is not None:
+            tel_report["ms_per_epoch"] = round(train_ms_per_epoch, 4)
+        save_telemetry(out_dir / "hardware_telemetry.json", tel_report)
+        print(telemetry.format_summary(tel_report), flush=True)
     finally:
+        if telemetry.is_active:
+            telemetry.stop()
         # Release all GPU references and return cached blocks to CUDA between suite/pytest runs
         del (
             train_inv_d,

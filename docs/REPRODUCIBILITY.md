@@ -53,12 +53,12 @@ uv run jupyter lab notebooks/
 
 Use this scenario to verify all physics operators, $SO(3)$ equivariance, Lumley realizability, conservative $g^{(1)} > 0$ implicit/explicit splitting, and the full TBNN training pipeline **without downloading external datasets**.
 
-### Step 1: Run the `float64` Verification & Unit Test Suite (99 Tests)
+### Step 1: Run the `float64` Verification & Unit Test Suite (126 Tests)
 ```bash
 uv run ruff check .
 uv run pytest -v
 ```
-Expected result: `All checks passed!` and `99 passed` on CUDA (or `98 passed, 1 skipped` on CPU-only hosts where `test_tbnn_cuda_vram_budget` is skipped) across `tests/physics/`, `tests/models/`, `tests/solvers/`, and `tests/integration/` (including full stretched-solver MMS + Roache GCI, analytical 3×3 eigensolver parity/`gradcheck`, uniform-solver split invariance, 5-DoF split-conformal UQ, paired multi-seed stats, CUDA VRAM zero-leak guard, and automated structural + live execution tests for `notebooks/`).
+Expected result: `All checks passed!` and `126 passed` on CUDA (or `124 passed, 2 skipped` on CPU-only hosts where CUDA telemetry/VRAM guards are skipped) across `tests/physics/`, `tests/models/`, `tests/solvers/`, `tests/utils/`, and `tests/integration/` (including full stretched-solver MMS + Roache GCI, analytical 3×3 eigensolver parity/`gradcheck`, $C^\infty$ hard spectral Lumley realizability with Haar/Mezzadri $O(3)$ tests, degenerate invariant std sanitization, uniform-solver split invariance, 5-DoF split-conformal UQ, paired multi-seed stats, CPU/CUDA hardware telemetry + zero-leak guards, and automated structural + live execution tests for `notebooks/`).
 
 ### Step 2: Run a Single Synthetic TBNN Generation
 ```bash
@@ -149,6 +149,7 @@ uv run python scripts/run_benchmark_suite.py \
 ### Step 4: Inspect Generated Artifacts
 Inside each run directory (`outputs/runs/<experiment>_<timestamp>/`):
 - `metrics.json` — Frobenius RMSE, Boussinesq baseline comparison, $R^2(b_{22}-b_{33})$, raw/final realizability violation rates, and 5-DoF UQ coverage/correlation.
+- `hardware_telemetry.json` — wall-clock timing, `ms_per_epoch`, CPU `tracemalloc` peak, process RSS delta/slope, and CUDA peak/reserved VRAM.
 - `checkpoints/best.pt` — best validation checkpoint (selected strictly on `val_files`, never test).
 - `figures/` — `barycentric_map.png`, `anisotropy_parity.png`, `uq_diagnostics.png`, `duct_anisotropy_section_*.png`, `training_history.png`.
 
@@ -234,6 +235,45 @@ To implement and benchmark a new turbulence closure against Gen 0–2 on identic
 2. **Create a Reproducible YAML Config:** Add `configs/turbulence/<generation>/<my_experiment>.yaml` specifying exact splits, scaling, invariant set, seed, and training hyperparameters.
 3. **Add Mandatory `float64` Verification Tests:** Add tests under `tests/models/` or `tests/physics/` verifying symmetry, tracelessness, $SO(3)$ equivariance (`< 1e-11` in `float64`), and Lumley realizability.
 4. **Compare Side-by-Side:** Append your config to a manifest in `configs/turbulence/suites/` and run `uv run python scripts/run_benchmark_suite.py --suite <manifest.yaml>`.
+
+---
+
+## Hardware Telemetry & Memory Profiling
+
+Every `train_tbnn` and `train_pinn` run automatically writes `hardware_telemetry.json` into its run directory (`outputs/runs/<experiment>_<timestamp>/`) using [`src/utils/telemetry.py`](../src/utils/telemetry.py) (zero mandatory external dependencies beyond stdlib + `torch.cuda`, with optional `psutil` RSS support and native Win32/`/proc` fallbacks).
+
+### 1. Schema of `hardware_telemetry.json`
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `device`, `dtype`, `gpu_name`, `cuda_version` | `str \| null` | Active execution device, tensor precision, and CUDA GPU metadata. |
+| `wall_time_s`, `epochs_recorded`, `ms_per_epoch` | `float \| int \| null` | Total run wall-clock duration and average training milliseconds per epoch. |
+| `peak_vram_mb`, `reserved_vram_mb` | `float` | CUDA `max_memory_allocated` and `max_memory_reserved` in MiB (`0.0` on CPU). |
+| `end_vram_allocated_mb`, `end_vram_reserved_mb` | `float` | Residual CUDA memory at exit (before final cache flush). |
+| `peak_cpu_alloc_mb` | `float` | Peak Python heap allocation recorded by `tracemalloc` (MiB). |
+| `cpu_rss_start_mb`, `cpu_rss_end_mb`, `cpu_rss_delta_mb` | `float \| null` | Process Resident Set Size (MiB) at start, end, and net delta. |
+| `rss_slope_mb_per_epoch`, `cpu_rss_monotonic_growth` | `float \| bool` | OLS slope of epoch-boundary RSS and monotonic leak indicator (`true` only when RSS increases monotonically across `>= 4` epochs with slope `>= 0.5 MiB/epoch`). |
+| `epoch_samples`, `stages` | `list`, `dict` | Optional per-epoch time series and stage breakdown (`training`, `evaluation`). |
+
+### 2. Reproducing Per-Test Telemetry via `pytest --telemetry`
+
+The `--telemetry` pytest CLI flag is disabled by default so routine test runs stay fast and quiet. Enable it whenever profiling runtime, CPU RAM stability, or CUDA VRAM peaks:
+
+```bash
+# Unit telemetry tests (CPU + CUDA)
+uv run pytest -v --telemetry tests/utils/test_telemetry.py
+
+# End-to-end TBNN pipeline + CUDA VRAM budget guard + multi-epoch CPU stability guard
+uv run pytest -v --telemetry tests/integration/test_tbnn_pipeline.py
+```
+
+At session end, pytest prints a consolidated `Hardware Telemetry Summary (--telemetry)` table listing `Time(s)`, `RSS Δ(MiB)`, `CPU Peak(MiB)`, `VRAM Peak(MiB)`, and `VRAM Res(MiB)` per test plus the session peak row.
+
+### 3. Interpreting CPU RSS & CUDA VRAM Regressions
+
+- **Autograd graph retention (CPU or GPU):** Look for `cpu_rss_monotonic_growth: true`, positive `rss_slope_mb_per_epoch` (`> 0.5 MiB/ep`), or rising `cpu_alloc_mb` across `epoch_samples`. Check for un-detached loss scalars (`loss.item()` / `loss.detach()`) or tensors appended to lists across epochs.
+- **CUDA workspace blowups (`peak_vram_mb` spikes):** A jump in `test_tbnn_cuda_vram_budget` from `~27 MiB` toward `> 512 MiB` usually indicates an unintended call to cuSOLVER `torch.linalg.eigvalsh` on large batched 3×3 tensors instead of `anisotropy_eigenvalues_analytical`.
+- **Cross-run CUDA leaks:** In sequential runs (`round_1` → `round_2`), `end_alloc` must return near `0.00 MiB` (`<= 16 MiB`) and `peak_alloc` must not climb monotonically (`<= 32 MiB` drift). Note that a single-test positive `RSS Δ` on the first CUDA test of a pytest session is normal one-time CUDA driver/context initialization overhead — always judge leaks from multi-epoch slopes (`rss_slope_mb_per_epoch`) or sequential round deltas.
 
 ---
 
