@@ -19,9 +19,8 @@ from torch import nn
 from torch.nn import functional as F
 
 from src.core.registry import MODEL_REGISTRY
-from src.models.turbulence.base import BaseTBNN
+from src.models.turbulence.base import BaseTBNN, RealizabilityMode
 from src.models.turbulence.wu2018_residual import _ResidualBlock
-from src.physics.turbulence.realizability import project_realizable
 
 
 @MODEL_REGISTRY.register("wu2019_optimal_nut")
@@ -42,8 +41,13 @@ class Wu2019OptimalNutTBNN(BaseTBNN):
         dropout: float = 0.0,
         c_mu_anchor: float = 0.09,
         eps_ortho: float = 1.0e-12,
+        realizability_mode: RealizabilityMode = "none",
     ) -> None:
-        super().__init__(n_invariants=n_invariants, n_basis=n_basis)
+        super().__init__(
+            n_invariants=n_invariants,
+            n_basis=n_basis,
+            realizability_mode=realizability_mode,
+        )
         self.c_mu_anchor = float(c_mu_anchor)
         self.eps_ortho = float(eps_ortho)
         # Constant shift so softplus(0 + shift) == 1.0 exactly -> g^(1) == -c_mu_anchor at init
@@ -131,10 +135,13 @@ class Wu2019OptimalNutTBNN(BaseTBNN):
         invariants: torch.Tensor,
         tensor_basis: torch.Tensor,
         enforce_realizability: bool = False,
+        realizability_mode: RealizabilityMode | None = None,
     ) -> torch.Tensor:
         """Predict total anisotropy ``b = b_opt_lin + b_perp``."""
         b_lin, b_perp, _ = self.predict_decomposed(invariants, tensor_basis)
         b_pred = b_lin + b_perp
-        if enforce_realizability:
-            b_pred = project_realizable(b_pred)
-        return b_pred
+        return self._apply_realizability(
+            b_pred,
+            enforce_realizability=enforce_realizability,
+            realizability_mode=realizability_mode,
+        )
