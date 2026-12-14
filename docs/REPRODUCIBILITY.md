@@ -22,6 +22,10 @@ powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | ie
 git clone https://github.com/will-theodoro/cfd-torch-labs.git
 cd cfd-torch-labs
 uv sync --group dev
+
+# Or without uv (standard PEP 517 editable install via pip):
+# python -m venv .venv && source .venv/bin/activate
+# pip install -e ".[notebooks]" pytest ruff
 ```
 
 > **Device & Precision Notes:**
@@ -49,12 +53,12 @@ uv run jupyter lab notebooks/
 
 Use this scenario to verify all physics operators, $SO(3)$ equivariance, Lumley realizability, conservative $g^{(1)} > 0$ implicit/explicit splitting, and the full TBNN training pipeline **without downloading external datasets**.
 
-### Step 1: Run the `float64` Verification & Unit Test Suite (91 Tests)
+### Step 1: Run the `float64` Verification & Unit Test Suite (99 Tests)
 ```bash
 uv run ruff check .
 uv run pytest -v
 ```
-Expected result: `All checks passed!` and `91 passed` across `tests/physics/`, `tests/models/`, `tests/solvers/`, and `tests/integration/` (including automated structural + live execution tests for `notebooks/`).
+Expected result: `All checks passed!` and `99 passed` on CUDA (or `98 passed, 1 skipped` on CPU-only hosts where `test_tbnn_cuda_vram_budget` is skipped) across `tests/physics/`, `tests/models/`, `tests/solvers/`, and `tests/integration/` (including full stretched-solver MMS + Roache GCI, analytical 3×3 eigensolver parity/`gradcheck`, uniform-solver split invariance, 5-DoF split-conformal UQ, paired multi-seed stats, CUDA VRAM zero-leak guard, and automated structural + live execution tests for `notebooks/`).
 
 ### Step 2: Run a Single Synthetic TBNN Generation
 ```bash
@@ -125,7 +129,7 @@ uv run python run.py --method tbnn \
 uv run python run.py --method tbnn \
   --config configs/turbulence/gen2_wu2018_2019_uq/wu2018_47inv_ensemble_uq_mcconkey_duct.yaml
 ```
-Or convert **all 38 McConkey cases across all 6 flow families** (29 cases in 5 families from McConkey et al. 2021 + 9 `flat_plate` cases from McConkey et al. 2024, arXiv:2406.11603) and run the **3-seed Leave-Geometry-Out & controlled ablation** benchmark on 100% unseen separated `periodic_hills`:
+Or convert **all 38 McConkey cases across all 6 flow families** (29 cases in 5 families from McConkey et al. 2021 + 9 `flat_plate` cases from McConkey et al. 2024, arXiv:2406.11603) and run the **5-seed Leave-Geometry-Out & controlled ablation** benchmark on 100% unseen separated `periodic_hills`:
 ```bash
 # Convert all 6 flow families from the same downloaded CSV pair
 uv run python scripts/data/prepare_mcconkey_all.py \

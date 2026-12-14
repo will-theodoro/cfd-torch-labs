@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import itertools
 import json
+import math
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -128,8 +130,50 @@ def _format_markdown_table(rows: list[dict[str, Any]]) -> str:
     return "\n".join(lines) + "\n"
 
 
+# Exact two-sided 95% Student-t critical values t_{0.975, df} for df = 1..15 (else 1.96)
+_T_CRIT_95: dict[int, float] = {
+    1: 12.7062,
+    2: 4.3027,
+    3: 3.1824,
+    4: 2.7764,
+    5: 2.5706,
+    6: 2.4469,
+    7: 2.3646,
+    8: 2.3060,
+    9: 2.2622,
+    10: 2.2281,
+    11: 2.2010,
+    12: 2.1788,
+    13: 2.1604,
+    14: 2.1448,
+    15: 2.1314,
+}
+
+
+def _paired_permutation_p_value(diffs: np.ndarray) -> float:
+    """Exact two-sided paired sign-flip permutation p-value (distribution-free, zero deps)."""
+    n = int(diffs.shape[0])
+    if n < 2:
+        return float("nan")
+    obs = abs(float(np.mean(diffs)))
+    if obs < 1e-15:
+        return 1.0
+    if n <= 12:
+        exceed = 0
+        total = 1 << n
+        for signs in itertools.product((-1.0, 1.0), repeat=n):
+            val = abs(float(np.mean(diffs * np.asarray(signs))))
+            if val >= obs - 1e-15:
+                exceed += 1
+        return float(exceed / total)
+    rng = np.random.default_rng(0)
+    signs = rng.choice((-1.0, 1.0), size=(4096, n))
+    vals = np.abs(np.mean(signs * diffs[None, :], axis=1))
+    return float((np.sum(vals >= obs - 1e-15) + 1) / (vals.shape[0] + 1))
+
+
 def _aggregate_multiseed_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Aggregate per-entry metrics across multiple seeds into mean +/- std summaries."""
+    """Aggregate per-entry metrics across multiple seeds into mean, std, 95% CI & paired stats."""
     grouped: dict[str, list[dict[str, Any]]] = {}
     for r in rows:
         grouped.setdefault(r["label"], []).append(r)
@@ -146,10 +190,16 @@ def _aggregate_multiseed_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]
         "uq_coverage_68",
         "uq_coverage_95",
         "uq_calibration_ece",
+        "uq_conformal_coverage_95",
+        "uq_conformal_ece",
         "uq_error_corr",
     )
-    for label, group in grouped.items():
+    baseline_by_seed: dict[int, float] | None = None
+    for idx, (label, group) in enumerate(grouped.items()):
         first = group[0]
+        by_seed = {int(g["seed"]): float(g["rmse_frobenius"]) for g in group}
+        if idx == 0:
+            baseline_by_seed = by_seed
         item: dict[str, Any] = {
             "label": label,
             "generation": first["generation"],
@@ -161,11 +211,32 @@ def _aggregate_multiseed_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]
         for mk in metric_keys:
             vals = [float(g[mk]) for g in group if g.get(mk) is not None]
             if vals:
-                item[f"{mk}_mean"] = float(np.mean(vals))
-                item[f"{mk}_std"] = float(np.std(vals, ddof=1)) if len(vals) > 1 else 0.0
+                mean_v = float(np.mean(vals))
+                std_v = float(np.std(vals, ddof=1)) if len(vals) > 1 else 0.0
+                t_crit = _T_CRIT_95.get(len(vals) - 1, 1.96) if len(vals) > 1 else 0.0
+                ci95 = float(t_crit * std_v / math.sqrt(len(vals))) if len(vals) > 1 else 0.0
+                item[f"{mk}_mean"] = mean_v
+                item[f"{mk}_std"] = std_v
+                item[f"{mk}_ci95"] = ci95
             else:
                 item[f"{mk}_mean"] = None
                 item[f"{mk}_std"] = None
+                item[f"{mk}_ci95"] = None
+
+        # Paired statistical comparison vs first suite entry on identical seeds
+        if idx > 0 and baseline_by_seed is not None:
+            common_seeds = sorted(set(by_seed).intersection(baseline_by_seed))
+            if len(common_seeds) >= 2:
+                diffs = np.asarray(
+                    [by_seed[s] - baseline_by_seed[s] for s in common_seeds], dtype=np.float64
+                )
+                d_mean = float(np.mean(diffs))
+                d_std = float(np.std(diffs, ddof=1))
+                t_stat = d_mean / max(d_std / math.sqrt(len(diffs)), 1e-12)
+                p_perm = _paired_permutation_p_value(diffs)
+                item["paired_delta_vs_first_mean"] = d_mean
+                item["paired_t_stat_vs_first"] = float(t_stat)
+                item["paired_perm_p_vs_first"] = float(p_perm)
         agg.append(item)
     return agg
 
@@ -175,13 +246,21 @@ def _format_aggregated_markdown_table(agg_rows: list[dict[str, Any]]) -> str:
     sst_hdr = " vs SST nut |" if has_sst else ""
     sst_sep = " :---: |" if has_sst else ""
     header = (
-        f"| Label | Model | Invariants | Seeds | Frob RMSE (mean ± std) | vs Boussinesq |{sst_hdr} "
+        f"| Label | Model | Invariants | Seeds | Frob RMSE (mean ± std [95% CI]) | Paired p vs Gen 1a | vs Boussinesq |{sst_hdr} "
         "$b^{\\text{opt}}$ RMSE | $b^{\\perp}$ RMSE | UQ 68/95% (ECE) |\n"
-        f"| :--- | :--- | :--- | :---: | :---: | :---: |{sst_sep} :---: | :---: | :---: |"
+        f"| :--- | :--- | :--- | :---: | :---: | :---: | :---: |{sst_sep} :---: | :---: | :---: |"
     )
     lines = [header]
     for r in agg_rows:
-        frob = f"{r['rmse_frobenius_mean']:.4f} ± {r['rmse_frobenius_std']:.4f}"
+        frob = (
+            f"{r['rmse_frobenius_mean']:.4f} ± {r['rmse_frobenius_std']:.4f} "
+            f"[±{r['rmse_frobenius_ci95']:.4f}]"
+        )
+        p_str = (
+            f"`p={r['paired_perm_p_vs_first']:.4f}`"
+            if r.get("paired_perm_p_vs_first") is not None
+            else "ref"
+        )
         bous = (
             f"{r['rmse_reduction_vs_boussinesq_pct_mean']:+.1f}% ± "
             f"{r['rmse_reduction_vs_boussinesq_pct_std']:.1f}%"
@@ -206,11 +285,13 @@ def _format_aggregated_markdown_table(agg_rows: list[dict[str, Any]]) -> str:
                 f"{r['uq_coverage_68_mean']:.1%}/{r['uq_coverage_95_mean']:.1%} "
                 f"({r['uq_calibration_ece_mean']:.3f})"
             )
+            if r.get("uq_conformal_coverage_95_mean") is not None:
+                uq_str += f" [conf95: {r['uq_conformal_coverage_95_mean']:.1%}]"
         else:
             uq_str = "—"
         lines.append(
             f"| {r['label']} | `{r['model']}` | `{r['invariant_set']}` | {r['n_seeds']} "
-            f"| {frob} | {bous} |{sst_cell} {b_opt} | {b_perp} | {uq_str} |"
+            f"| {frob} | {p_str} | {bous} |{sst_cell} {b_opt} | {b_perp} | {uq_str} |"
         )
     return "\n".join(lines) + "\n"
 
@@ -313,6 +394,16 @@ def run_benchmark_suite(
                     "uq_coverage_95": float(uq["coverage_95pct"]) if uq is not None else None,
                     "uq_calibration_ece": (
                         float(uq["calibration_ece"]) if uq is not None else None
+                    ),
+                    "uq_conformal_coverage_95": (
+                        float(uq["conformal_uq"]["coverage_95pct"])
+                        if (uq is not None and "conformal_uq" in uq)
+                        else None
+                    ),
+                    "uq_conformal_ece": (
+                        float(uq["conformal_uq"]["calibration_ece"])
+                        if (uq is not None and "conformal_uq" in uq)
+                        else None
                     ),
                     "uq_error_corr": (
                         float(uq["error_uncertainty_corr"]) if uq is not None else None

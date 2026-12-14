@@ -1,9 +1,9 @@
 # Unified Multi-Seed Leave-Geometry-Out & Ablation Suite — Unseen McConkey Periodic Hills
 # Requires prepared multi-geometry .npz files (scripts/data/prepare_mcconkey_all.py)
 suite_name: "leave_geometry_out_mcconkey_hills"
-description: "3-seed Leave-Geometry-Out generalization & controlled feature/architecture ablation on 100% unseen Periodic Hills (5 steepness cases, 73,755 separated-flow cells) trained on 4 distinct McConkey flow families, compared against both exact Boussinesq and actual k-omega SST nut_rans baselines."
+description: "5-seed Leave-Geometry-Out generalization & controlled feature/architecture ablation on 100% unseen Periodic Hills (5 steepness cases, 73,755 separated-flow cells) trained on 4 distinct McConkey flow families, compared against both exact Boussinesq and actual k-omega SST nut_rans baselines with 95% Student-t CI, paired permutation tests, and 5-DoF split-conformal UQ."
 output_root: "outputs/runs"
-seeds: [42, 123, 7]
+seeds: [42, 123, 7, 2024, 99]
 
 entries:
   - label: "Gen 1a — LingTBNN (2016, LeakyReLU, Pope-5)"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import numpy as np
@@ -197,19 +198,50 @@ def evaluate_anisotropy_predictions(
     return metrics
 
 
+def fit_split_conformal_quantiles(
+    b_mean_cal: torch.Tensor,
+    total_std_cal: torch.Tensor,
+    b_ref_cal: torch.Tensor,
+    nominal_levels: tuple[float, ...] = (0.50, 0.682689, 0.80, 0.90, 0.95),
+) -> dict[str, Any]:
+    """Fit distribution-free 5-DoF split-conformal scaling quantiles on a calibration split.
+
+    Computes normalized nonconformity scores ``s = |b_mean - b_ref| / sigma_tot`` on the
+    5 linearly independent entries ``(b_11, b_22, b_12, b_13, b_23)`` of the held-out
+    validation split and returns the finite-sample conformal quantiles
+    ``q_{1-alpha} = Quantile_{ceil((n+1)(1-alpha))/n}(s)`` (Lei et al. 2018).
+    """
+    err = (b_mean_cal - b_ref_cal).detach().cpu().numpy()
+    std_tot = np.maximum(total_std_cal.detach().cpu().numpy(), 1e-8)
+    ind_rows = (0, 1, 0, 0, 1)
+    ind_cols = (0, 1, 1, 2, 2)
+    scores = (np.abs(err[..., ind_rows, ind_cols]) / std_tot[..., ind_rows, ind_cols]).ravel()
+    n_cal = int(scores.shape[0])
+    quantiles: list[float] = []
+    for alpha_bar in nominal_levels:
+        q_level = min(math.ceil((n_cal + 1) * float(alpha_bar)) / max(n_cal, 1), 1.0)
+        quantiles.append(float(np.quantile(scores, q_level, method="higher")))
+    return {
+        "n_calibration_scores": n_cal,
+        "nominal": [float(a) for a in nominal_levels],
+        "quantiles": quantiles,
+    }
+
+
 def evaluate_uq_calibration(
     b_mean: torch.Tensor,
     total_std: torch.Tensor,
     epistemic_std: torch.Tensor,
     aleatoric_std: torch.Tensor,
     b_ref: torch.Tensor,
+    conformal_calibration: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Evaluate probabilistic calibration on the 5 independent components of traceless symmetric b.
 
     Evaluates multi-level coverage, Expected Calibration Error (ECE), reliability curve,
-    and Gaussian NLL exclusively on the 5 linearly independent entries
-    ``(b_11, b_22, b_12, b_13, b_23)`` to avoid duplicating symmetric off-diagonals and the
-    redundant zero-trace entry ``b_33 = -(b_11 + b_22)``.
+    Gaussian NLL, and optional split-conformalized coverage exclusively on the 5 linearly
+    independent entries ``(b_11, b_22, b_12, b_13, b_23)`` to avoid duplicating symmetric
+    off-diagonals and the redundant zero-trace entry ``b_33 = -(b_11 + b_22)``.
     """
     err = (b_mean - b_ref).detach().cpu().numpy()
     std_tot = np.maximum(total_std.detach().cpu().numpy(), 1e-8)
@@ -241,7 +273,7 @@ def evaluate_uq_calibration(
     else:
         corr = 0.0
 
-    return {
+    result: dict[str, Any] = {
         "gaussian_nll": nll,
         "coverage_50pct": cov_50,
         "coverage_68pct": cov_68,
@@ -258,6 +290,22 @@ def evaluate_uq_calibration(
         "mean_aleatoric_std": float(np.mean(alea_ind)),
         "error_uncertainty_corr": corr,
     }
+    if conformal_calibration is not None:
+        c_nom = [float(a) for a in conformal_calibration["nominal"]]
+        c_q = [float(q) for q in conformal_calibration["quantiles"]]
+        c_emp = [float(np.mean(z <= q_val)) for q_val in c_q]
+        c_ece = float(np.mean([abs(emp - nom) for emp, nom in zip(c_emp, c_nom, strict=True)]))
+        result["conformal_uq"] = {
+            "n_calibration_scores": int(conformal_calibration["n_calibration_scores"]),
+            "nominal": c_nom,
+            "quantiles": c_q,
+            "empirical": c_emp,
+            "coverage_68pct": c_emp[1] if len(c_emp) > 1 else c_emp[0],
+            "coverage_95pct": c_emp[-1],
+            "calibration_ece": c_ece,
+            "q95_scale_vs_gaussian": float(c_q[-1] / 1.959964),
+        }
+    return result
 
 
 def evaluate_wu2019_conditioning(
