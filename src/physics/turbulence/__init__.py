@@ -25,6 +25,7 @@ from src.physics.turbulence.realizability import (
     realizability_penalty_loss,
     realizability_violation_rate,
     reynolds_stress_from_anisotropy,
+    soft_lumley_realizable_map,
 )
 from src.physics.turbulence.wu2018_invariants import (
     WU2018_INVARIANT_NAMES,
@@ -56,6 +57,7 @@ __all__ = [
     "realizability_penalty_loss",
     "realizability_violation_rate",
     "reynolds_stress_from_anisotropy",
+    "soft_lumley_realizable_map",
     "split_implicit_explicit_anisotropy",
     "vector_to_antisymmetric",
 ]

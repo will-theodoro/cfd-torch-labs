@@ -15,9 +15,8 @@ import torch
 from torch import nn
 
 from src.core.registry import MODEL_REGISTRY
-from src.models.turbulence.base import BaseTBNN
+from src.models.turbulence.base import BaseTBNN, RealizabilityMode
 from src.models.turbulence.wu2018_residual import _ResidualBlock
-from src.physics.turbulence.realizability import project_realizable
 
 
 class TBNNUncertaintyPrediction(NamedTuple):
@@ -44,8 +43,13 @@ class HeteroscedasticTBNN(BaseTBNN):
         c_mu_anchor: float = 0.09,
         min_log_var: float = -13.0,
         max_log_var: float = 0.0,
+        realizability_mode: RealizabilityMode = "none",
     ) -> None:
-        super().__init__(n_invariants=n_invariants, n_basis=n_basis)
+        super().__init__(
+            n_invariants=n_invariants,
+            n_basis=n_basis,
+            realizability_mode=realizability_mode,
+        )
         self.min_log_var = float(min_log_var)
         self.max_log_var = float(max_log_var)
 
@@ -109,13 +113,17 @@ class HeteroscedasticTBNN(BaseTBNN):
         invariants: torch.Tensor,
         tensor_basis: torch.Tensor,
         enforce_realizability: bool = False,
+        realizability_mode: RealizabilityMode | None = None,
     ) -> TBNNUncertaintyPrediction:
         """Predict mean b_ij and aleatoric std (epistemic_std is zero for a single member)."""
         coeffs, log_var = self.predict_coefficients_and_log_var(invariants)
         basis = tensor_basis[..., : self.n_basis, :, :]
         mean = torch.einsum("...n,...nij->...ij", coeffs, basis)
-        if enforce_realizability:
-            mean = project_realizable(mean)
+        mean = self._apply_realizability(
+            mean,
+            enforce_realizability=enforce_realizability,
+            realizability_mode=realizability_mode,
+        )
         alea_std = torch.exp(0.5 * log_var).unsqueeze(-1).expand_as(mean)
         epi_std = torch.zeros_like(alea_std)
         return TBNNUncertaintyPrediction(
@@ -135,7 +143,7 @@ class HeteroscedasticTBNN(BaseTBNN):
         """Seitzer et al. (2022) beta-NLL loss for well-calibrated heteroscedastic variance."""
         coeffs, log_var = self.predict_coefficients_and_log_var(invariants)
         basis = tensor_basis[..., : self.n_basis, :, :]
-        b_pred = torch.einsum("...n,...nij->...ij", coeffs, basis)
+        b_pred = self._apply_realizability(torch.einsum("...n,...nij->...ij", coeffs, basis))
 
         sq_err = torch.mean((b_pred - b_ref) ** 2, dim=(-2, -1), keepdim=False).unsqueeze(-1)
         var = torch.exp(log_var)
@@ -161,8 +169,13 @@ class DeepEnsembleTBNN(BaseTBNN):
         ensemble_size: int = 5,
         min_log_var: float = -13.0,
         max_log_var: float = 0.0,
+        realizability_mode: RealizabilityMode = "none",
     ) -> None:
-        super().__init__(n_invariants=n_invariants, n_basis=n_basis)
+        super().__init__(
+            n_invariants=n_invariants,
+            n_basis=n_basis,
+            realizability_mode=realizability_mode,
+        )
         if ensemble_size < 2:
             raise ValueError(f"ensemble_size must be >= 2, got {ensemble_size}")
         self.ensemble_size = int(ensemble_size)
@@ -178,6 +191,7 @@ class DeepEnsembleTBNN(BaseTBNN):
                     c_mu_anchor=c_mu_anchor,
                     min_log_var=min_log_var,
                     max_log_var=max_log_var,
+                    realizability_mode=realizability_mode,
                 )
                 for _ in range(self.ensemble_size)
             ]
@@ -195,6 +209,7 @@ class DeepEnsembleTBNN(BaseTBNN):
         invariants: torch.Tensor,
         tensor_basis: torch.Tensor,
         enforce_realizability: bool = False,
+        realizability_mode: RealizabilityMode | None = None,
     ) -> TBNNUncertaintyPrediction:
         """Compute predictive mean, epistemic std, aleatoric std, and total std."""
         means = []
@@ -205,8 +220,11 @@ class DeepEnsembleTBNN(BaseTBNN):
             assert isinstance(member, HeteroscedasticTBNN)
             coeffs, log_var = member.predict_coefficients_and_log_var(invariants)
             b_m = torch.einsum("...n,...nij->...ij", coeffs, basis)
-            if enforce_realizability:
-                b_m = project_realizable(b_m)
+            b_m = self._apply_realizability(
+                b_m,
+                enforce_realizability=enforce_realizability,
+                realizability_mode=realizability_mode,
+            )
             means.append(b_m)
             alea_vars.append(torch.exp(log_var).unsqueeze(-1).expand_as(b_m))
 

@@ -6,7 +6,7 @@ import torch
 from torch import nn
 
 from src.core.registry import MODEL_REGISTRY
-from src.models.turbulence.base import BaseTBNN, _make_activation
+from src.models.turbulence.base import BaseTBNN, RealizabilityMode, _make_activation
 
 
 class _ResidualBlock(nn.Module):
@@ -42,8 +42,13 @@ class ResidualTBNN(BaseTBNN):
         activation: str = "silu",
         dropout: float = 0.0,
         c_mu_anchor: float = 0.09,
+        realizability_mode: RealizabilityMode = "none",
     ) -> None:
-        super().__init__(n_invariants=n_invariants, n_basis=n_basis)
+        super().__init__(
+            n_invariants=n_invariants,
+            n_basis=n_basis,
+            realizability_mode=realizability_mode,
+        )
         self.input_proj = nn.Linear(n_invariants, hidden_dim)
         self.blocks = nn.ModuleList(
             [
