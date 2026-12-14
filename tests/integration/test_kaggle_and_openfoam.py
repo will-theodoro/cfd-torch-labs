@@ -10,17 +10,17 @@ import numpy as np
 import pytest
 import torch
 
-from scripts.download_kaggle_dataset import (
+from scripts.data.download_kaggle_dataset import (
     download_dataset,
     resolve_kaggle_credentials,
     safe_extract_zip,
     write_dataset_manifest,
 )
-from scripts.download_kaggle_dataset import (
+from scripts.data.download_kaggle_dataset import (
     main as download_main,
 )
-from scripts.export_tbnn_openfoam import export_tbnn_checkpoint
-from scripts.predict_openfoam_case import predict_openfoam_time_dir
+from scripts.openfoam.export_tbnn_openfoam import export_tbnn_checkpoint
+from scripts.openfoam.predict_openfoam_case import predict_openfoam_time_dir
 from src.data.turbulence_dataset import generate_synthetic_square_duct_case
 from src.io.openfoam import (
     has_rust_kernels,
@@ -29,8 +29,8 @@ from src.io.openfoam import (
     write_openfoam_scalar_field,
     write_openfoam_symm_tensor_field,
 )
-from src.tbnn_config import tbnn_config_from_dict
-from src.tbnn_pipeline import train_tbnn
+from src.pipelines.tbnn_config import tbnn_config_from_dict
+from src.pipelines.tbnn_runner import train_tbnn
 
 
 def test_kaggle_downloader_catalog_credentials_and_zip_safety(

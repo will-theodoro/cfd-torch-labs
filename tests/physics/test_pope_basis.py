@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from src.models.tbnn import BoussinesqBaseline, LingTBNN, ResidualTBNN
+from src.models.turbulence import BoussinesqBaseline, LingTBNN, ResidualTBNN
 from src.physics.turbulence.kinematics import (
     decompose_velocity_gradient,
     from_openfoam_grad,

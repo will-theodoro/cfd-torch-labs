@@ -10,8 +10,8 @@ from src.benchmarks.ghia1982 import (
     get_ghia_reference,
     locate_primary_vortex,
 )
-from src.config import config_from_dict
-from src.data.dataset import make_evaluation_grid
+from src.data.pinn_sampler import make_evaluation_grid
+from src.pipelines.pinn_config import config_from_dict
 
 
 @pytest.mark.parametrize("re", [100, 400, 1000])

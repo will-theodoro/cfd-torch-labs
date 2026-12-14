@@ -5,6 +5,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed & Removed
+- **Legacy Wrapper & Shim Removal:** Migrated PINN training/evaluation into canonical `src/pipelines/pinn_runner.py` and `evaluate_pinn_checkpoint` (`src/pipelines/pinn_evaluation.py`), added standalone `--checkpoint` evaluation directly to unified `run.py`, and removed all 15 legacy root/script/module compatibility wrappers (`train.py`, `eval.py`, `train_tbnn.py`, `eval_tbnn.py`, `scripts/{download_kaggle_dataset,prepare_mcconkey_duct,export_tbnn_openfoam,predict_openfoam_case}.py`, `src/{config,evaluation,tbnn_config,tbnn_pipeline}.py`, `src/data/dataset.py`, `src/models/{tbnn,tbnn_uq}.py`).
+
 ### Added
 - **Independent Audit v3 — Solver Robustness (Full Stretched-Mesh MMS + Roache GCI), 5-DoF Split-Conformal UQ, 5-Seed Paired LGO Statistics, PEP 517 Packaging & CUDA VRAM Guard:**
   - Hardened `solve_duct_secondary_flow_stretched` (`src/solvers/duct_secondary_rans.py`) with dynamic advective CFL + variable-$\nu$ gradient cap, Peclet-blended 2nd-order central/1st-order upwind advection, 2nd-order Woods wall vorticity BC (`wall_bc="woods"`), adaptive rollback/backoff on non-finite or residual spikes, explicit `diverged`/`termination_reason` status, `source_override` for full-solver MMS, and `compute_grid_convergence_index` (Roache 1994 GCI): full stretched-solver MMS across ~7:1 `tanh` grids (`n = 33, 65, 129`, $\nu = 0.01$ & $0.002$) converges with zero `NaN` at observed order **`2.00`** and fine GCI **`0.047%`**.

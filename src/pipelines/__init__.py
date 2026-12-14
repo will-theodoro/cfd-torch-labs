@@ -12,7 +12,8 @@ from src.pipelines.hydra_utils import (
     load_hydra_yaml,
 )
 from src.pipelines.pinn_config import ExperimentConfig, load_config, save_config
-from src.pipelines.pinn_evaluation import evaluate_experiment
+from src.pipelines.pinn_evaluation import evaluate_experiment, evaluate_pinn_checkpoint
+from src.pipelines.pinn_runner import compute_total_loss, train_pinn
 from src.pipelines.tbnn_config import (
     TBNNExperimentConfig,
     load_tbnn_config,
@@ -34,7 +35,9 @@ __all__ = [
     "TBNNExperimentConfig",
     "build_tbnn_model",
     "compose_hydra_config",
+    "compute_total_loss",
     "evaluate_experiment",
+    "evaluate_pinn_checkpoint",
     "evaluate_tbnn_cases",
     "evaluate_tbnn_checkpoint",
     "expand_multirun_overrides",
@@ -45,5 +48,6 @@ __all__ = [
     "run_benchmark_suite",
     "save_config",
     "save_tbnn_config",
+    "train_pinn",
     "train_tbnn",
 ]
