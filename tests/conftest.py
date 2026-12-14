@@ -1,15 +1,33 @@
-"""Shared pytest fixtures, including lightweight CUDA VRAM monitoring and cleanup guards."""
+"""Shared pytest fixtures, optional --telemetry summary, and CUDA VRAM cleanup guards."""
 
 from __future__ import annotations
 
 import gc
 from collections.abc import Iterator
 from dataclasses import dataclass
+from typing import Any
 
 import pytest
 import torch
 
+from src.utils.telemetry import HardwareTelemetry
+
 _MIB = 1024.0 * 1024.0
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """Register optional --telemetry CLI flag for per-test CPU/RAM and CUDA/VRAM reporting."""
+    parser.addoption(
+        "--telemetry",
+        action="store_true",
+        default=False,
+        help="Record per-test wall time, CPU RSS/alloc, and CUDA VRAM and print a summary table.",
+    )
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Initialize per-session telemetry buffer when --telemetry is active."""
+    config._hardware_telemetry_records = []  # type: ignore[attr-defined]
 
 
 @dataclass(frozen=True)
@@ -40,7 +58,13 @@ class CudaVramGuard:
     def snapshot(self, label: str) -> CudaVramSnapshot:
         """Record current and peak allocated/reserved VRAM (in MiB) on ``self.device``."""
         if not torch.cuda.is_available():
-            snap = CudaVramSnapshot(label=label, allocated_mib=0.0, reserved_mib=0.0, peak_allocated_mib=0.0, peak_reserved_mib=0.0)
+            snap = CudaVramSnapshot(
+                label=label,
+                allocated_mib=0.0,
+                reserved_mib=0.0,
+                peak_allocated_mib=0.0,
+                peak_reserved_mib=0.0,
+            )
             self.snapshots.append(snap)
             return snap
         torch.cuda.synchronize(self.device)
@@ -91,8 +115,41 @@ def cuda_vram_guard() -> Iterator[CudaVramGuard]:
 
 @pytest.fixture(autouse=True)
 def _cuda_vram_telemetry(request: pytest.FixtureRequest) -> Iterator[None]:
-    """Lightweight autouse CUDA telemetry & cache hygiene for any test that touches GPU memory."""
-    if not torch.cuda.is_available():
+    """Coordinate optional --telemetry profiling with lightweight CUDA VRAM cache hygiene."""
+    telemetry_enabled = bool(request.config.getoption("--telemetry", default=False))
+    has_cuda = torch.cuda.is_available()
+
+    if telemetry_enabled:
+        tel = HardwareTelemetry(
+            device=torch.device("cuda" if has_cuda else "cpu"),
+            label=request.node.nodeid,
+            track_tracemalloc=True,
+            reset_cuda_peak=has_cuda,
+        )
+        tel.start()
+        try:
+            yield
+        finally:
+            rep = tel.stop()
+            records: list[dict[str, Any]] = getattr(
+                request.config, "_hardware_telemetry_records", []
+            )
+            records.append(
+                {
+                    "nodeid": request.node.nodeid,
+                    "wall_time_s": float(rep["wall_time_s"]),
+                    "cpu_rss_delta_mb": rep["cpu_rss_delta_mb"],
+                    "peak_cpu_alloc_mb": float(rep["peak_cpu_alloc_mb"]),
+                    "peak_vram_mb": float(rep["peak_vram_mb"]),
+                    "reserved_vram_mb": float(rep["reserved_vram_mb"]),
+                }
+            )
+            if has_cuda and (rep["peak_vram_mb"] > 0.0 or rep["reserved_vram_mb"] > 0.0):
+                gc.collect()
+                torch.cuda.empty_cache()
+        return
+
+    if not has_cuda:
         yield
         return
 
@@ -114,3 +171,72 @@ def _cuda_vram_telemetry(request: pytest.FixtureRequest) -> Iterator[None]:
         )
         gc.collect()
         torch.cuda.empty_cache()
+
+
+def pytest_terminal_summary(
+    terminalreporter: Any,
+    exitstatus: int,
+    config: pytest.Config,
+) -> None:
+    """Print consolidated per-test hardware telemetry table when --telemetry is passed."""
+    del exitstatus
+    if not config.getoption("--telemetry", default=False):
+        return
+    records: list[dict[str, Any]] = getattr(config, "_hardware_telemetry_records", [])
+    if not records:
+        return
+
+    has_cuda = torch.cuda.is_available()
+    terminalreporter.write_sep("=", "Hardware Telemetry Summary (--telemetry)")
+    if has_cuda:
+        header = (
+            f"{'Test':<58} {'Time(s)':>8} {'RSS Δ(MiB)':>11} "
+            f"{'CPU Peak(MiB)':>14} {'VRAM Peak(MiB)':>15} {'VRAM Res(MiB)':>14}"
+        )
+    else:
+        header = f"{'Test':<68} {'Time(s)':>8} {'RSS Δ(MiB)':>11} {'CPU Peak(MiB)':>14}"
+    terminalreporter.write_line(header)
+    terminalreporter.write_line("-" * len(header))
+
+    total_time = 0.0
+    max_cpu_peak = 0.0
+    max_vram_peak = 0.0
+    max_vram_res = 0.0
+    rss_deltas: list[float] = []
+
+    for rec in records:
+        name = str(rec["nodeid"])
+        max_len = 58 if has_cuda else 68
+        if len(name) > max_len:
+            name = "..." + name[-(max_len - 3) :]
+        wall = float(rec["wall_time_s"])
+        cpu_peak = float(rec["peak_cpu_alloc_mb"])
+        rss_val = rec["cpu_rss_delta_mb"]
+        rss_str = f"{float(rss_val):+11.2f}" if rss_val is not None else f"{'n/a':>11}"
+        if rss_val is not None:
+            rss_deltas.append(float(rss_val))
+        total_time += wall
+        max_cpu_peak = max(max_cpu_peak, cpu_peak)
+
+        if has_cuda:
+            vp = float(rec["peak_vram_mb"])
+            vr = float(rec["reserved_vram_mb"])
+            max_vram_peak = max(max_vram_peak, vp)
+            max_vram_res = max(max_vram_res, vr)
+            terminalreporter.write_line(
+                f"{name:<58} {wall:8.2f} {rss_str} {cpu_peak:14.2f} {vp:15.2f} {vr:14.2f}"
+            )
+        else:
+            terminalreporter.write_line(f"{name:<68} {wall:8.2f} {rss_str} {cpu_peak:14.2f}")
+
+    terminalreporter.write_line("-" * len(header))
+    net_rss = f"{sum(rss_deltas):+11.2f}" if rss_deltas else f"{'n/a':>11}"
+    if has_cuda:
+        terminalreporter.write_line(
+            f"{'TOTAL / SESSION PEAK':<58} {total_time:8.2f} {net_rss} "
+            f"{max_cpu_peak:14.2f} {max_vram_peak:15.2f} {max_vram_res:14.2f}"
+        )
+    else:
+        terminalreporter.write_line(
+            f"{'TOTAL / SESSION PEAK':<68} {total_time:8.2f} {net_rss} {max_cpu_peak:14.2f}"
+        )
