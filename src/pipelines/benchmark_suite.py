@@ -15,6 +15,8 @@ import itertools
 import json
 import math
 import time
+import warnings
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -26,6 +28,66 @@ import yaml
 from src.pipelines.tbnn_config import load_tbnn_config, tbnn_config_to_dict
 from src.pipelines.tbnn_runner import train_tbnn
 from src.utils.reproducibility import collect_environment_metadata, resolve_device
+
+MIN_SEEDS_ALPHA_005: int = 6
+PUBLICATION_RECOMMENDED_SEEDS: int = 10
+
+
+def validate_seed_statistical_power(
+    seeds: Sequence[int | None],
+    *,
+    quick_mode: bool = False,
+    emit_warning: bool = True,
+) -> dict[str, Any]:
+    """Check paired permutation statistical power for a benchmark seed schedule.
+
+    For a two-sided exact paired sign-flip permutation test over ``N`` seeds, the minimum
+    attainable p-value is ``p_min = 2 / 2^N``. Consequently, ``N < 6`` yields
+    ``p_min >= 2 / 32 = 0.0625 > 0.05`` and cannot reach ``alpha = 0.05`` significance even
+    when all ``N/N`` seeds improve monotonically.
+    """
+    n_seeds = len(seeds)
+    p_min: float | None = float(2.0 / (2**n_seeds)) if n_seeds >= 1 else None
+    can_reach_005 = n_seeds >= MIN_SEEDS_ALPHA_005
+    publication_ready = (n_seeds >= PUBLICATION_RECOMMENDED_SEEDS) and (not quick_mode)
+
+    warning_msg: str | None = None
+    if quick_mode:
+        regime = "quick_smoke_test"
+        p_desc = f"p_min = 2 / 2^{n_seeds} = {p_min:.4f}" if p_min is not None else "n=0"
+        warning_msg = (
+            f"Benchmark suite running in QUICK SMOKE-TEST mode (N={n_seeds} seeds, {p_desc}). "
+            "Per PHYSICS_RULES.md §9, quick-mode results are strictly smoke tests and must "
+            "not be used for scientific or publication claims."
+        )
+    elif not can_reach_005:
+        regime = "underpowered"
+        p_desc = f"{p_min:.4f}" if p_min is not None else "n/a"
+        warning_msg = (
+            f"Statistical power warning: len(seeds)={n_seeds} < {MIN_SEEDS_ALPHA_005}. "
+            f"The two-sided paired sign-flip permutation test has a mathematical floor of "
+            f"p_min = 2 / 2^{n_seeds} = {p_desc} (> 0.05), so alpha=0.05 significance is "
+            f"unattainable even with {n_seeds}/{n_seeds} monotonic wins. Use at least "
+            f"{MIN_SEEDS_ALPHA_005} seeds (or {PUBLICATION_RECOMMENDED_SEEDS} seeds for "
+            f"publication-grade LGO benchmarks)."
+        )
+    elif n_seeds < PUBLICATION_RECOMMENDED_SEEDS:
+        regime = "exploratory"
+    else:
+        regime = "publication"
+
+    if emit_warning and warning_msg is not None:
+        warnings.warn(warning_msg, UserWarning, stacklevel=2)
+        print(f"[cfd-torch-labs:suite WARNING] {warning_msg}", flush=True)
+
+    return {
+        "n_seeds": n_seeds,
+        "min_two_sided_permutation_p": p_min,
+        "can_reach_alpha_005": can_reach_005,
+        "publication_ready": publication_ready,
+        "regime": regime,
+        "warning": warning_msg,
+    }
 
 
 @dataclass(frozen=True)
@@ -48,6 +110,8 @@ class BenchmarkSuiteConfig:
     entries: tuple[SuiteEntry, ...]
     seed_override: int | None = None
     seeds: tuple[int, ...] = ()
+    quick_seeds: tuple[int, ...] = ()
+    quick_epochs: int | None = None
 
 
 def load_suite_config(path: str | Path) -> BenchmarkSuiteConfig:
@@ -68,6 +132,9 @@ def load_suite_config(path: str | Path) -> BenchmarkSuiteConfig:
     )
     seeds_raw = raw.get("seeds")
     seeds = tuple(int(s) for s in seeds_raw) if seeds_raw else ()
+    quick_seeds_raw = raw.get("quick_seeds")
+    quick_seeds = tuple(int(s) for s in quick_seeds_raw) if quick_seeds_raw else ()
+    quick_epochs = int(raw["quick_epochs"]) if raw.get("quick_epochs") is not None else None
     return BenchmarkSuiteConfig(
         suite_name=str(raw.get("suite_name", suite_path.stem)),
         description=str(raw.get("description", "")),
@@ -75,6 +142,8 @@ def load_suite_config(path: str | Path) -> BenchmarkSuiteConfig:
         entries=entries,
         seed_override=int(raw["seed_override"]) if raw.get("seed_override") is not None else None,
         seeds=seeds,
+        quick_seeds=quick_seeds,
+        quick_epochs=quick_epochs,
     )
 
 
@@ -191,6 +260,9 @@ def _aggregate_multiseed_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]
         "uq_coverage_95",
         "uq_calibration_ece",
         "uq_conformal_coverage_95",
+        "uq_conformal_coverage_unweighted",
+        "uq_conformal_coverage_weighted",
+        "uq_conformal_mpiw",
         "uq_conformal_ece",
         "uq_error_corr",
     )
@@ -285,7 +357,9 @@ def _format_aggregated_markdown_table(agg_rows: list[dict[str, Any]]) -> str:
                 f"{r['uq_coverage_68_mean']:.1%}/{r['uq_coverage_95_mean']:.1%} "
                 f"({r['uq_calibration_ece_mean']:.3f})"
             )
-            if r.get("uq_conformal_coverage_95_mean") is not None:
+            if r.get("uq_conformal_coverage_weighted_mean") is not None:
+                uq_str += f" [w-conf95: {r['uq_conformal_coverage_weighted_mean']:.1%}]"
+            elif r.get("uq_conformal_coverage_95_mean") is not None:
                 uq_str += f" [conf95: {r['uq_conformal_coverage_95_mean']:.1%}]"
         else:
             uq_str = "—"
@@ -303,6 +377,7 @@ def run_benchmark_suite(
     seed_override: int | None = None,
     epochs_override: int | None = None,
     disable_aposteriori: bool = False,
+    quick: bool = False,
 ) -> dict[str, Any]:
     """Execute all generations in a suite manifest and save unified comparison outputs."""
     suite = load_suite_config(suite_path)
@@ -315,8 +390,20 @@ def run_benchmark_suite(
     )
     suite_dir.mkdir(parents=True, exist_ok=True)
 
+    effective_epochs = epochs_override
     if seed_override is not None:
         seed_schedule: list[int | None] = [int(seed_override)]
+    elif quick:
+        if suite.quick_seeds:
+            seed_schedule = [int(s) for s in suite.quick_seeds]
+        elif suite.seeds:
+            seed_schedule = [int(s) for s in suite.seeds[:2]]
+        elif suite.seed_override is not None:
+            seed_schedule = [int(suite.seed_override)]
+        else:
+            seed_schedule = [42]
+        if effective_epochs is None and suite.quick_epochs is not None:
+            effective_epochs = int(suite.quick_epochs)
     elif suite.seeds:
         seed_schedule = [int(s) for s in suite.seeds]
     elif suite.seed_override is not None:
@@ -324,6 +411,11 @@ def run_benchmark_suite(
     else:
         seed_schedule = [None]
 
+    stat_power = validate_seed_statistical_power(
+        seed_schedule,
+        quick_mode=quick,
+        emit_warning=True,
+    )
     multi_seed = len(seed_schedule) > 1
     rows: list[dict[str, Any]] = []
 
@@ -333,8 +425,8 @@ def run_benchmark_suite(
             cfg = load_tbnn_config(cfg_path, overrides=list(entry.overrides) or None)
             if run_seed is not None:
                 cfg.seed = run_seed
-            if epochs_override is not None:
-                cfg.training.epochs = int(epochs_override)
+            if effective_epochs is not None:
+                cfg.training.epochs = int(effective_epochs)
                 cfg.training.log_every = min(cfg.training.log_every, max(cfg.training.epochs, 1))
             if disable_aposteriori:
                 cfg.training.run_aposteriori_solver = False
@@ -400,6 +492,33 @@ def run_benchmark_suite(
                         if (uq is not None and "conformal_uq" in uq)
                         else None
                     ),
+                    "uq_conformal_coverage_unweighted": (
+                        float(uq["conformal_uq"]["conformal_coverage_unweighted"])
+                        if (
+                            uq is not None
+                            and "conformal_uq" in uq
+                            and "conformal_coverage_unweighted" in uq["conformal_uq"]
+                        )
+                        else None
+                    ),
+                    "uq_conformal_coverage_weighted": (
+                        float(uq["conformal_uq"]["conformal_coverage_weighted"])
+                        if (
+                            uq is not None
+                            and "conformal_uq" in uq
+                            and "conformal_coverage_weighted" in uq["conformal_uq"]
+                        )
+                        else None
+                    ),
+                    "uq_conformal_mpiw": (
+                        float(uq["conformal_uq"]["conformal_mpiw"])
+                        if (
+                            uq is not None
+                            and "conformal_uq" in uq
+                            and "conformal_mpiw" in uq["conformal_uq"]
+                        )
+                        else None
+                    ),
                     "uq_conformal_ece": (
                         float(uq["conformal_uq"]["calibration_ece"])
                         if (uq is not None and "conformal_uq" in uq)
@@ -420,6 +539,9 @@ def run_benchmark_suite(
         "description": suite.description,
         "suite_config_path": str(Path(suite_path)),
         "suite_config_sha256": _sha256_file(Path(suite_path)),
+        "regime": stat_power["regime"],
+        "quick_mode": bool(quick),
+        "statistical_power": stat_power,
         "seeds": [s for s in seed_schedule if s is not None],
         "provenance": provenance,
         "results": rows,
@@ -439,8 +561,12 @@ def run_benchmark_suite(
     md_parts = [
         f"# Benchmark Suite: `{suite.suite_name}`\n\n",
         f"{suite.description}\n\n",
-        f"- **Device:** `{provenance.get('device')}` | **Git Commit:** `{provenance.get('git_commit')}`\n\n",
+        f"- **Device:** `{provenance.get('device')}` | **Git Commit:** `{provenance.get('git_commit')}` "
+        f"| **Regime:** `{stat_power['regime']}` | **Seeds:** `{stat_power['n_seeds']}` "
+        f"(`p_min = {stat_power['min_two_sided_permutation_p']:.5f}`)\n\n",
     ]
+    if stat_power["warning"]:
+        md_parts.append(f"> **WARNING:** {stat_power['warning']}\n\n")
     if aggregated is not None:
         md_parts.append("## Multi-Seed Summary (mean ± std)\n\n")
         md_parts.append(_format_aggregated_markdown_table(aggregated))

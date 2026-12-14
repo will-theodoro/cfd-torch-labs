@@ -1,5 +1,11 @@
 """3D RANS turbulence kinematics, Pope (1975) tensor basis, and realizability."""
 
+from src.physics.turbulence.conformal_uq import (
+    estimate_likelihood_ratio_weights,
+    evaluate_weighted_conformal_5dof,
+    extract_5dof_components,
+    weighted_conformal_quantile,
+)
 from src.physics.turbulence.kinematics import (
     compute_boussinesq_anisotropy,
     compute_optimal_eddy_viscosity,
@@ -48,6 +54,9 @@ __all__ = [
     "compute_wu2018_invariants",
     "decompose_velocity_gradient",
     "effective_eddy_viscosity_from_g1",
+    "estimate_likelihood_ratio_weights",
+    "evaluate_weighted_conformal_5dof",
+    "extract_5dof_components",
     "from_openfoam_grad",
     "is_realizable",
     "nondimensionalize_pressure_tke_gradients",
@@ -60,4 +69,5 @@ __all__ = [
     "soft_lumley_realizable_map",
     "split_implicit_explicit_anisotropy",
     "vector_to_antisymmetric",
+    "weighted_conformal_quantile",
 ]

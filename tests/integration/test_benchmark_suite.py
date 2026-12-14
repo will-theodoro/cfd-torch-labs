@@ -5,9 +5,14 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 import yaml
 
-from src.pipelines.benchmark_suite import load_suite_config, run_benchmark_suite
+from src.pipelines.benchmark_suite import (
+    load_suite_config,
+    run_benchmark_suite,
+    validate_seed_statistical_power,
+)
 from src.pipelines.pinn_config import load_config
 from src.pipelines.tbnn_config import load_tbnn_config
 
@@ -167,3 +172,36 @@ def test_benchmark_suite_paired_stats_and_ci95() -> None:
     # 5 paired seeds all strictly negative -> exact 2-sided sign-flip p = 2 / 2^5 = 0.0625
     assert abs(agg[1]["paired_perm_p_vs_first"] - 0.0625) < 1e-12
     assert agg[1]["paired_t_stat_vs_first"] < -10.0
+
+
+def test_seed_statistical_power_warning_and_10seed_lgo_suite() -> None:
+    """Warn explicitly when len(seeds) < 6 (p_min = 2 / 2^N > 0.05) and enforce 10-seed LGO default."""
+    with pytest.warns(UserWarning, match=r"p_min = 2 / 2\^5 = 0\.0625"):
+        info5 = validate_seed_statistical_power([42, 123, 7, 2024, 99])
+    assert info5["n_seeds"] == 5
+    assert abs(info5["min_two_sided_permutation_p"] - 0.0625) < 1e-12
+    assert info5["can_reach_alpha_005"] is False
+    assert info5["publication_ready"] is False
+    assert info5["regime"] == "underpowered"
+
+    with pytest.warns(UserWarning, match=r"QUICK SMOKE-TEST"):
+        info_quick = validate_seed_statistical_power([42, 123], quick_mode=True)
+    assert info_quick["regime"] == "quick_smoke_test"
+    assert info_quick["publication_ready"] is False
+
+    # 10 seeds: publication-grade (p_min = 2 / 1024 = 0.001953125), zero warning
+    info10 = validate_seed_statistical_power(list(range(10)))
+    assert info10["can_reach_alpha_005"] is True
+    assert info10["publication_ready"] is True
+    assert info10["regime"] == "publication"
+    assert info10["warning"] is None
+    assert abs(info10["min_two_sided_permutation_p"] - (2.0 / 1024.0)) < 1e-12
+
+    # LGO publication suite defaults to 10 seeds with explicit quick smoke-test subset
+    repo_root = Path(__file__).resolve().parents[2]
+    lgo_suite = load_suite_config(
+        repo_root / "configs" / "turbulence" / "suites" / "leave_geometry_out_mcconkey_hills.yaml"
+    )
+    assert len(lgo_suite.seeds) == 10
+    assert len(lgo_suite.quick_seeds) >= 1
+    assert lgo_suite.quick_epochs is not None and lgo_suite.quick_epochs > 0
