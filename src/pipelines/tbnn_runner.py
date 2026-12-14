@@ -67,7 +67,11 @@ from src.pipelines.tbnn_config import (
     tbnn_config_from_dict,
     tbnn_config_to_dict,
 )
-from src.solvers.duct_secondary_rans import evaluate_aposteriori_duct_flow
+from src.solvers.duct_secondary_rans import (
+    evaluate_aposteriori_duct_flow,
+    solve_duct_secondary_flow,
+)
+from src.solvers.implicit_diff_rans import solve_differentiable_duct_rans
 from src.utils.reproducibility import (
     collect_environment_metadata,
     resolve_device,
@@ -101,7 +105,7 @@ def build_tbnn_model(cfg: TBNNExperimentConfig) -> BaseTBNN:
             activation=m.activation,
             dropout=m.dropout,
         )
-    if m.name in ("residual_tbnn", "wu2019_optimal_nut"):
+    if m.name in ("residual_tbnn", "wu2019_optimal_nut", "implicit_rans_tbnn"):
         return model_cls(
             n_invariants=m.n_invariants,
             n_basis=m.n_basis,
@@ -991,6 +995,8 @@ def evaluate_tbnn_cases(
         "scaling": cfg.features.scaling,
         "invariant_norm": cfg.features.invariant_norm,
         "split_protocol": cfg.dataset.split_protocol,
+        "coupling_regime": cfg.training.coupling_regime,
+        "solver_in_the_loop": bool(cfg.training.solver_in_the_loop),
         "overall_test": overall,
         "per_geometry": per_geometry,
         "cases": case_reports,
@@ -1023,6 +1029,8 @@ def train_tbnn(
     metadata["method"] = "tbnn"
     metadata["model_name"] = cfg.model.name
     metadata["invariant_set"] = cfg.features.invariant_set
+    metadata["coupling_regime"] = cfg.training.coupling_regime
+    metadata["solver_in_the_loop"] = bool(cfg.training.solver_in_the_loop)
 
     train_cases, val_cases, test_cases = _load_split_cases(cfg)
     train_ds, feature_stats = prepare_tbnn_features(
@@ -1165,6 +1173,69 @@ def train_tbnn(
             )
             accum_dtype = torch.float32 if device.type == "mps" else torch.float64
 
+            # Optional Gen-5 Solver-in-the-Loop precomputation of reference (V_ref, W_ref)
+            sitl_cases: list[dict[str, Any]] = []
+            if (
+                cfg.training.solver_in_the_loop
+                and cfg.training.lambda_velocity_aposteriori > 0.0
+            ):
+                offset = 0
+                for c_item in train_cases:
+                    n_pts_c = c_item.n_points
+                    if c_item.grid_shape is not None and c_item.coords is not None:
+                        ny_c, nz_c = c_item.grid_shape
+                        if ny_c * nz_c == n_pts_c:
+                            yy_c = (
+                                c_item.coords[:, 1].reshape(ny_c, nz_c)
+                                if c_item.coords.shape[1] >= 3
+                                else c_item.coords[:, 0].reshape(ny_c, nz_c)
+                            )
+                            zz_c = (
+                                c_item.coords[:, 2].reshape(ny_c, nz_c)
+                                if c_item.coords.shape[1] >= 3
+                                else c_item.coords[:, 1].reshape(ny_c, nz_c)
+                            )
+                            dy_c = float(abs(yy_c[1, 0] - yy_c[0, 0]))
+                            dz_c = float(abs(zz_c[0, 1] - zz_c[0, 0]))
+                            nu_c = (
+                                float(c_item.nu)
+                                if c_item.nu is not None
+                                else 2.0 / max(c_item.reynolds, 100.0)
+                            )
+                            k_grid_c = torch.tensor(
+                                c_item.k.reshape(ny_c, nz_c), device=device, dtype=dtype
+                            )
+                            b_ref_grid_c = c_item.b_ref.reshape(ny_c, nz_c, 3, 3)
+                            sol_ref_c = solve_duct_secondary_flow(
+                                b_grid=b_ref_grid_c,
+                                k_grid=c_item.k.reshape(ny_c, nz_c),
+                                dy=dy_c,
+                                dz=dz_c,
+                                nu=nu_c,
+                                nu_t_grid=None,
+                                max_iter=cfg.training.implicit_solver_max_iter,
+                                tol=cfg.training.implicit_solver_tol,
+                                device=device,
+                            )
+                            sitl_cases.append(
+                                {
+                                    "slice": slice(offset, offset + n_pts_c),
+                                    "ny": ny_c,
+                                    "nz": nz_c,
+                                    "dy": dy_c,
+                                    "dz": dz_c,
+                                    "nu": nu_c,
+                                    "k_grid": k_grid_c,
+                                    "v_ref": torch.tensor(
+                                        sol_ref_c.v_mean, device=device, dtype=dtype
+                                    ),
+                                    "w_ref": torch.tensor(
+                                        sol_ref_c.w_mean, device=device, dtype=dtype
+                                    ),
+                                }
+                            )
+                    offset += n_pts_c
+
             for epoch in range(1, cfg.training.epochs + 1):
                 model.train()
                 running_loss_t = torch.zeros((), device=device, dtype=accum_dtype)
@@ -1260,6 +1331,48 @@ def train_tbnn(
                         n_batches += 1
                     del perm
 
+                vel_ap_loss_val: float | None = None
+                if sitl_cases:
+                    vel_losses: list[float] = []
+                    for sc in sitl_cases:
+                        sl = sc["slice"]
+                        inv_sc = (
+                            train_inv_d[sl]
+                            if preload_tensors
+                            else train_inv_d[sl].to(device, non_blocking=True)
+                        )
+                        bas_sc = (
+                            train_basis_d[sl]
+                            if preload_tensors
+                            else train_basis_d[sl].to(device, non_blocking=True)
+                        )
+                        optimizer.zero_grad(set_to_none=True)
+                        b_pred_sc = model(inv_sc, bas_sc).reshape(sc["ny"], sc["nz"], 3, 3)
+                        out_sc = solve_differentiable_duct_rans(
+                            b_grid=b_pred_sc,
+                            k_grid=sc["k_grid"],
+                            dy=sc["dy"],
+                            dz=sc["dz"],
+                            nu=sc["nu"],
+                            nu_t_grid=None,
+                            max_iter=cfg.training.implicit_solver_max_iter,
+                            tol=cfg.training.implicit_solver_tol,
+                            adjoint_max_iter=cfg.training.implicit_adjoint_max_iter,
+                            adjoint_tol=cfg.training.implicit_adjoint_tol,
+                            adjoint_damping=cfg.training.implicit_adjoint_damping,
+                        )
+                        vel_mse = torch.mean(
+                            (out_sc["v_mean"] - sc["v_ref"]) ** 2
+                        ) + torch.mean((out_sc["w_mean"] - sc["w_ref"]) ** 2)
+                        sitl_loss = float(cfg.training.lambda_velocity_aposteriori) * vel_mse
+                        sitl_loss.backward()
+                        if cfg.training.grad_clip is not None:
+                            torch.nn.utils.clip_grad_norm_(trainable_params, cfg.training.grad_clip)
+                        optimizer.step()
+                        vel_losses.append(float(vel_mse.detach().item()))
+                        del inv_sc, bas_sc, b_pred_sc, out_sc, vel_mse, sitl_loss
+                    vel_ap_loss_val = float(np.mean(vel_losses))
+
                 scheduler.step()
                 # Synchronize with CPU only once per epoch (training loss + validation metrics)
                 train_loss = float(running_loss_t.item()) / max(n_batches, 1)
@@ -1275,15 +1388,16 @@ def train_tbnn(
                     }
 
                 lr_now = optimizer.param_groups[0]["lr"]
-                history.append(
-                    {
-                        "epoch": epoch,
-                        "train_loss": train_loss,
-                        "val_loss": val_mse,
-                        "val_realizability_violation": val_real_viol,
-                        "lr": lr_now,
-                    }
-                )
+                hist_entry: dict[str, Any] = {
+                    "epoch": epoch,
+                    "train_loss": train_loss,
+                    "val_loss": val_mse,
+                    "val_realizability_violation": val_real_viol,
+                    "lr": lr_now,
+                }
+                if vel_ap_loss_val is not None:
+                    hist_entry["vel_aposteriori_mse"] = vel_ap_loss_val
+                history.append(hist_entry)
                 telemetry.record_epoch(epoch, sync_cuda=False)
 
                 if epoch == 1 or epoch % cfg.training.log_every == 0 or epoch == cfg.training.epochs:

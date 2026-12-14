@@ -6,6 +6,7 @@ from src.models.turbulence.base import (
     RealizabilityMode,
     _make_activation,
 )
+from src.models.turbulence.gen5_implicit_rans import ImplicitRansTBNN
 from src.models.turbulence.ling2016 import LingTBNN
 from src.models.turbulence.uq_ensemble import (
     DeepEnsembleTBNN,
@@ -20,6 +21,7 @@ __all__ = [
     "BoussinesqBaseline",
     "DeepEnsembleTBNN",
     "HeteroscedasticTBNN",
+    "ImplicitRansTBNN",
     "LingTBNN",
     "RealizabilityMode",
     "ResidualTBNN",
