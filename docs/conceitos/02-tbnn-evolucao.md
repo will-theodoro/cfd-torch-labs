@@ -3,15 +3,17 @@
 
 Este guia complementa o documento de Mecânica dos Fluidos e cobre a formulação matemática e computacional implementada no repositório **`cfd-torch-labs`** para modelagem de fechamento de turbulência orientada a dados — da formulação seminal de Ling, Kurzawski e Templeton (2016) às evoluções modernas.
 
-## Teorema de representação de Pope (1975) e equivariância SO(3)
+## Teorema de representação de Pope (1975) e equivariância estática O(3)
 
 ### 1.1 Por que não prever $b_{ij}$ diretamente?
 
-Uma rede neural convencional que mapeia $\nabla \bar{\mathbf{U}} \mapsto b_{ij}$ componente a componente **viola a objetividade material** (invariância sob rotações do referencial): girar o domínio por uma matriz ortogonal $Q \in SO(3)$ ($Q^T Q = I, \det Q = +1$) produz previsões incompatíveis com a física.
+Uma rede neural convencional que mapeia $\nabla \bar{\mathbf{U}} \mapsto b_{ij}$ componente a componente **viola a equivariância ortogonal estática $O(3)$**: rotacionar ou refletir o domínio por uma matriz ortogonal independente do tempo $Q \in O(3)$ ($Q^T Q = I, \dot{Q} = 0, \det Q = \pm 1$) produz previsões incompatíveis com a física.
 
-Para que a relação constitutiva respeite o princípio da indiferença de referencial, exige-se **equivariância rotacional exata**:
+Para que a relação constitutiva respeite **invariância de Galileu** ($\mathbf{x}^* = \mathbf{x} + \mathbf{V}_0 t$) e **equivariância ortogonal estática $O(3)$**, exige-se:
 
-$$b\!\left(Q S Q^T,\, Q R Q^T\right) = Q\, b(S, R)\, Q^T \qquad \forall Q \in SO(3).$$
+$$b\!\left(Q S Q^T,\, Q R Q^T\right) = Q\, b(S, R)\, Q^T \qquad \forall Q \in O(3),\; \dot{Q} = 0.$$
+
+> **Distinção rigorosa — objetividade material ($Q(t)$) vs. equivariância estática $O(3)$:** A TBNN padrão parametrizada por $(S, R)$ **não** garante objetividade material (princípio da indiferença de referencial sob rotações dependentes do tempo $Q = Q(t)$), pois o tensor taxa de rotação $R$ **não é objetivo**: $R^* = Q R Q^T + \dot{Q} Q^T$. A objetividade plena em referenciais em rotação exige acoplar explicitamente a taxa de rotação do referencial na forma $R + \Omega^{\text{frame}}$.
 
 ### 1.2 Base de integridade de Pope (1975)
 
@@ -59,9 +61,11 @@ $$\widehat{\nabla k} = \frac{\nabla k}{\|\nabla k\|_2 + \varepsilon/\sqrt{k}}, \
 
 ### 3.2 Tensores antissimétricos $(A_p, A_k)$ e a base de integridade de 47 invariantes
 
-Para preservar a equivariância sob $SO(3)$, cada vetor adimensional $\mathbf{v} \in \{\widehat{\nabla p}, \widehat{\nabla k}\}$ é mapeado em um tensor antissimétrico dual via símbolo de Levi-Civita:
+Para preservar a equivariância sob rotações próprias $SO(3)$, cada vetor polar adimensional $\mathbf{v} \in \{\widehat{\nabla p}, \widehat{\nabla k}\}$ é mapeado em um tensor antissimétrico dual via símbolo de Levi-Civita:
 
-$$(A_v)_{ij} = -\epsilon_{ijk} v_k \implies A_{Qv} = Q A_v Q^T \quad \forall Q \in SO(3).$$
+$$(A_v)_{ij} = -\epsilon_{ijk} v_k \implies A_{Qv} = (\det Q)\, Q A_v Q^T \quad \forall Q \in O(3).$$
+
+Como $\epsilon_{ijk}$ é um pseudotensor, $A_p$ e $A_k$ são **pseudotensores** (invertem sinal sob reflexões com $\det Q = -1$), motivo pelo qual a equivariância estrita sob $O(3)$ exige atenção à paridade dos produtos de invariantes contendo número ímpar de fatores $A_p$ ou $A_k$.
 
 Aplicando a teoria de invariantes polinomiais de Spencer (1971) ao conjunto de um tensor simétrico de traço nulo e três antissimétricos $\{\hat{S}, \hat{R}, A_p, A_k\}$, obtém-se uma **base de integridade polinomial de 47 invariantes escalares** (com **posto funcional 11**, compatível com os 14 graus de liberdade independentes de $\{\hat{S}, \hat{R}, \nabla p, \nabla k\}$ menos 3 rotações $SO(3)$, e paridade $O(3)$ de 27 invariantes pares e 20 ímpares sob reflexão):
 
@@ -117,7 +121,13 @@ $$\bar{V}\partial_y \Omega_x + \bar{W}\partial_z \Omega_x = \nabla_\perp \cdot (
 
 $$\nabla_\perp^2 \Psi = -\Omega_x \quad (\Psi|_{\partial\Omega} = 0), \qquad \bar{V} = \partial_z \Psi, \qquad \bar{W} = -\partial_y \Psi.$$
 
-A equação de Poisson é diagonalizada exatamente em $O(N^2 \log N)$ via Transformada Seno Discreta 2D (DST-I em malhas uniformes, resíduo $< 10^{-13}$ em `float64`) e via autodecomposição espectral separável em volumes finitos (`solve_poisson_stretched_2d` + termo exato de rotacional para $\nu_{\text{eff}}$ variável verificado a $2{,}22\times 10^{-16}$) em malhas esticadas. Em dados reais de DNS do duto quadrado de McConkey et al. (2021) (malha $96\times 96$ esticada 8,15:1, $Re = 2000$ inédito *leave-$Re$-out*), o solver em malha esticada alimentado com $(b_{\text{ref}}, k_{\text{ref}})$ reproduz diretamente o campo real de velocidade secundária DNS `u_ref` com erro relativo $L_2$ de **9,29%** e correlação **$r = 0{,}9986$**, enquanto o `DeepEnsembleTBNN` (Wu-47 + UQ com reamostragem *bootstrap*) reduz o RMSE de Frobenius em **66,7%** frente ao Boussinesq exato (`0,6320` $\to$ `0,2103`), atinge $R^2(b_{22}-b_{33}) = 0{,}6655$, cobertura UQ 68%/95% (5-DoF) de **76,6% / 93,9%** (`ECE = 0,054`) e recupera os 8 vórtices de canto com correlação **$r = 0{,}8456$** (66,92% rel-$L_2$ vs 100% Boussinesq) diretamente frente à velocidade DNS `u_ref` [M]; para validação *a posteriori* 3D completa, utiliza-se o repositório complementar `cfd-openfoam-tbnn`.
+Todo experimento *a posteriori* declara explicitamente um dos três regimes canônicos de acoplamento:
+
+* **`frozen-RANS`:** campo base $(\bar{U}, k, \varepsilon)$ congelado; injeção unidirecional (*one-way*) de $b_{ij}$ fixo para resolver $(\Omega_x, \Psi)$ sem reavaliação iterativa do fechamento (regime do solver em malha esticada $96\times 96$ do DNS de McConkey/Pinelli abaixo e do modo *one-way* em malha uniforme).
+* **`semi-coupled`:** atualização bidirecional iterativa do momento transversal $(\bar{V}, \bar{W}, \Omega_x, \Psi)$ com reavaliação da TBNN sobre o gradiente de velocidade atualizado (`closure_fn` no solver uniforme 2D), mantendo o campo axial $\bar{U}(y, z)$ e as escalas turbulentas $(k, \varepsilon)$ congeladas.
+* **`full-coupled-RANS`:** sistema RANS 3D completo $(\bar{U}, \bar{V}, \bar{W}, P, k, \varepsilon/\omega)$ resolvido iterativamente com reavaliação de $b_{ij}(\nabla \bar{\mathbf{U}})$ a cada iteração (executado em OpenFOAM-11 no repositório complementar `cfd-openfoam-tbnn`).
+
+A equação de Poisson é diagonalizada exatamente em $O(N^2 \log N)$ via Transformada Seno Discreta 2D (DST-I em malhas uniformes, resíduo $< 10^{-13}$ em `float64`) e via autodecomposição espectral separável em volumes finitos (`solve_poisson_stretched_2d` + termo exato de rotacional para $\nu_{\text{eff}}$ variável verificado a $2{,}22\times 10^{-16}$) em malhas esticadas. Em dados reais de DNS do duto quadrado de McConkey et al. (2021) (regime **`frozen-RANS`**, malha $96\times 96$ esticada 8,15:1, $Re = 2000$ inédito *leave-$Re$-out*), o solver em malha esticada alimentado com $(b_{\text{ref}}, k_{\text{ref}})$ reproduz diretamente o campo real de velocidade secundária DNS `u_ref` com erro relativo $L_2$ de **9,29%** e correlação **$r = 0{,}9986$**, enquanto o `DeepEnsembleTBNN` (Wu-47 + UQ com reamostragem *bootstrap*) reduz o RMSE de Frobenius em **66,7%** frente ao Boussinesq exato (`0,6320` $\to$ `0,2103`), atinge $R^2(b_{22}-b_{33}) = 0{,}6655$, cobertura UQ 68%/95% (5-DoF) de **76,6% / 93,9%** (`ECE = 0,054`) e recupera os 8 vórtices de canto com correlação **$r = 0{,}8456$** (66,92% rel-$L_2$ vs 100% Boussinesq) diretamente frente à velocidade DNS `u_ref` [M]; para validação *a posteriori* 3D em regime **`full-coupled-RANS`**, utiliza-se o repositório complementar `cfd-openfoam-tbnn`.
 
 ### 5.2 Exportação para OpenFOAM, C++ e Rust
 

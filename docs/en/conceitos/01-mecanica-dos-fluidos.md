@@ -452,7 +452,7 @@ The sum runs over cell faces $f$ (area $A_f$, normal $\mathbf{n}$). Conservation
 | $\nu_t$ | eddy viscosity | $C_\mu k^2/\varepsilon$, or the `nut` field | dataset |
 | $\tau_w, u_\tau$ | wall friction | wall gradient of $\bar{U}$, or force balance (§3.3) | **not computed in this project** |
 | $y^+$ | wall distance in wall units | $y u_\tau/\nu$; original Kaggle `REF.csv` has `REF_yplus` (not copied to `processed/`) | **not verified** |
-| $\lambda_\alpha(b)$ | eigenvalues of $b$ | differentiable `torch.linalg.eigvalsh` (PyTorch) and Rust core planned in `cfd-kernels-rs` | `src/physics/turbulence/realizability.py` |
+| $\lambda_\alpha(b)$ | eigenvalues of $b$ | closed-form analytical $3\times 3$ eigensolver (Smith 1961 / Kopp 2008) with Cayley–Hamilton spectral *backward* (`anisotropy_eigenvalues_analytical`) and Rust core in `cfd-kernels-rs` | `src/physics/turbulence/realizability.py` |
 | $C_{1c}, C_{2c}, C_{3c}$ | barycentric coordinates | §8.3 + 2D equilateral triangle projection | `src/physics/turbulence/realizability.py` |
 
 **Numerical check** [M]. For the $Re = 3500$ case, $b$ was computed from `reynolds_stress` and `k_ref` using the §8.1 definition and compared against `b_ref`: the maximum difference was $3.5 \times 10^{-3}$ (median $5 \times 10^{-6}$), at the point of smallest $k$ ($6 \times 10^{-5}$), near the wall where dividing by $k$ amplifies the single-precision storage of the files. The trace of $\overline{u'_i u'_j}$ matches $2k$ within $5 \times 10^{-6}$ relative error. The cause of the maximum discrepancy was **attributed** to numerical precision; it was not investigated further.
