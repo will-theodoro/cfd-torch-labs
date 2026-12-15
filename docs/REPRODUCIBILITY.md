@@ -53,12 +53,12 @@ uv run jupyter lab notebooks/
 
 Use this scenario to verify all physics operators, $SO(3)$ equivariance, Lumley realizability, conservative $g^{(1)} > 0$ implicit/explicit splitting, and the full TBNN training pipeline **without downloading external datasets**.
 
-### Step 1: Run the `float64` Verification & Unit Test Suite (126 Tests)
+### Step 1: Run the `float64` Verification & Unit Test Suite
 ```bash
 uv run ruff check .
 uv run pytest -v
 ```
-Expected result: `All checks passed!` and `126 passed` on CUDA (or `124 passed, 2 skipped` on CPU-only hosts where CUDA telemetry/VRAM guards are skipped) across `tests/physics/`, `tests/models/`, `tests/solvers/`, `tests/utils/`, and `tests/integration/` (including full stretched-solver MMS + Roache GCI, analytical 3×3 eigensolver parity/`gradcheck`, $C^\infty$ hard spectral Lumley realizability with Haar/Mezzadri $O(3)$ tests, degenerate invariant std sanitization, uniform-solver split invariance, 5-DoF split-conformal UQ, paired multi-seed stats, CPU/CUDA hardware telemetry + zero-leak guards, and automated structural + live execution tests for `notebooks/`).
+Expected result: `All checks passed!` and all collected tests passing on CUDA (with only the CUDA-only telemetry/VRAM guards skipped on CPU-only hosts; run `uv run pytest --collect-only -q` for the live test count) across `tests/physics/`, `tests/models/`, `tests/solvers/`, `tests/utils/`, `tests/docs/`, and `tests/integration/` (including full stretched-solver MMS + Roache GCI, analytical 3×3 eigensolver parity/`gradcheck`, $C^\infty$ hard spectral Lumley realizability with Haar/Mezzadri $O(3)$ tests, degenerate invariant std sanitization, uniform-solver split invariance, 5-DoF split-conformal UQ, paired multi-seed stats, CPU/CUDA hardware telemetry + zero-leak guards, scientific card consistency, and automated structural + live execution tests for `notebooks/`).
 
 ### Step 2: Run a Single Synthetic TBNN Generation
 ```bash
