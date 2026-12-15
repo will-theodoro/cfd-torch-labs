@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import gc
 import json
+import math
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -280,6 +281,120 @@ def _load_split_cases(
     return train_cases, val_cases, test_cases
 
 
+def _dataset_cache_key(cfg: TBNNExperimentConfig) -> tuple[Any, ...]:
+    """Build a deterministic cache key for raw split cases (safe across multi-seed runs)."""
+    ds = cfg.dataset
+    if ds.source == "synthetic_duct":
+        return (
+            "synthetic_duct",
+            int(cfg.seed),
+            tuple(float(r) for r in ds.train_reynolds),
+            tuple(float(r) for r in ds.val_reynolds),
+            tuple(float(r) for r in ds.test_reynolds),
+            int(ds.synthetic_grid_size),
+            ds.split_protocol,
+        )
+    return (
+        "npz",
+        tuple(str(p) for p in ds.train_files),
+        tuple(str(p) for p in ds.val_files),
+        tuple(str(p) for p in ds.test_files),
+        bool(ds.openfoam_grad),
+        ds.split_protocol,
+    )
+
+
+def _feature_cache_key(cfg: TBNNExperimentConfig, dtype: torch.dtype) -> tuple[Any, ...]:
+    """Build a deterministic cache key for prepared train/val/test TensorDatasets."""
+    f = cfg.features
+    return (
+        _dataset_cache_key(cfg),
+        f.scaling,
+        f.invariant_set,
+        f.invariant_norm,
+        None if f.max_norm is None else float(f.max_norm),
+        bool(f.standardize),
+        str(dtype),
+    )
+
+
+def _load_or_cache_split_features(
+    cfg: TBNNExperimentConfig,
+    dtype: torch.dtype,
+    split_cache: dict[str, Any] | None = None,
+) -> tuple[
+    list[TurbulenceCase],
+    list[TurbulenceCase],
+    list[TurbulenceCase],
+    TensorDataset,
+    TensorDataset,
+    dict[str, TensorDataset],
+    dict[str, Any],
+]:
+    """Load split cases and prepare train/val/test features once per unique dataset+feature key."""
+    cases_key = _dataset_cache_key(cfg)
+    feat_key = _feature_cache_key(cfg, dtype)
+
+    if split_cache is not None and split_cache.get("cases_key") == cases_key:
+        train_cases, val_cases, test_cases = split_cache["cases"]
+    else:
+        train_cases, val_cases, test_cases = _load_split_cases(cfg)
+        if split_cache is not None:
+            split_cache["cases_key"] = cases_key
+            split_cache["cases"] = (train_cases, val_cases, test_cases)
+
+    if split_cache is not None and split_cache.get("features_key") == feat_key:
+        train_ds, val_ds, test_datasets, feature_stats = split_cache["features"]
+        return train_cases, val_cases, test_cases, train_ds, val_ds, test_datasets, feature_stats
+
+    if split_cache is not None and "features" in split_cache:
+        # Evict previous feature representation (e.g., pope5 -> wu47) before allocating new tensors
+        del split_cache["features"]
+        split_cache.pop("features_key", None)
+        gc.collect()
+
+    train_ds, feature_stats = prepare_tbnn_features(
+        train_cases,
+        scaling=cfg.features.scaling,
+        invariant_set=cfg.features.invariant_set,
+        invariant_norm=cfg.features.invariant_norm,
+        max_norm=cfg.features.max_norm,
+        standardize=cfg.features.standardize,
+        standardize_stats=None,
+        dtype=dtype,
+    )
+    val_ds, _ = prepare_tbnn_features(
+        val_cases,
+        scaling=cfg.features.scaling,
+        invariant_set=cfg.features.invariant_set,
+        invariant_norm=cfg.features.invariant_norm,
+        max_norm=cfg.features.max_norm,
+        standardize=cfg.features.standardize,
+        standardize_stats=feature_stats,
+        dtype=dtype,
+    )
+    test_datasets: dict[str, TensorDataset] = {}
+    for case in test_cases:
+        ds_case, _ = prepare_tbnn_features(
+            [case],
+            scaling=cfg.features.scaling,
+            invariant_set=cfg.features.invariant_set,
+            invariant_norm=cfg.features.invariant_norm,
+            max_norm=cfg.features.max_norm,
+            openfoam_grad=False,
+            standardize=cfg.features.standardize,
+            standardize_stats=feature_stats,
+            dtype=dtype,
+        )
+        test_datasets[case.name] = ds_case
+
+    if split_cache is not None:
+        split_cache["features_key"] = feat_key
+        split_cache["features"] = (train_ds, val_ds, test_datasets, feature_stats)
+
+    return train_cases, val_cases, test_cases, train_ds, val_ds, test_datasets, feature_stats
+
+
 def _should_preload_to_device(
     tensors: tuple[torch.Tensor, ...],
     device: torch.device,
@@ -488,6 +603,8 @@ def evaluate_tbnn_cases(
     dtype: torch.dtype,
     history: list[dict[str, Any]] | None = None,
     val_cases: list[TurbulenceCase] | None = None,
+    val_ds: TensorDataset | None = None,
+    test_datasets: dict[str, TensorDataset] | None = None,
 ) -> dict[str, Any]:
     """Evaluate TBNN vs Boussinesq (a priori + UQ calibration + a posteriori duct RANS)."""
     fig_dir = run_dir / "figures"
@@ -497,18 +614,22 @@ def evaluate_tbnn_cases(
     conformal_cal: dict[str, Any] | None = None
     cal_out: dict[str, torch.Tensor] | None = None
     cal_inv: torch.Tensor | None = None
-    if uq_enabled and val_cases:
-        val_ds_cal, _ = prepare_tbnn_features(
-            val_cases,
-            scaling=cfg.features.scaling,
-            invariant_set=cfg.features.invariant_set,
-            invariant_norm=cfg.features.invariant_norm,
-            max_norm=cfg.features.max_norm,
-            openfoam_grad=False,
-            standardize=cfg.features.standardize,
-            standardize_stats=feature_stats,
-            dtype=dtype,
-        )
+    if uq_enabled and (val_ds is not None or val_cases):
+        if val_ds is not None:
+            val_ds_cal = val_ds
+        else:
+            assert val_cases is not None
+            val_ds_cal, _ = prepare_tbnn_features(
+                val_cases,
+                scaling=cfg.features.scaling,
+                invariant_set=cfg.features.invariant_set,
+                invariant_norm=cfg.features.invariant_norm,
+                max_norm=cfg.features.max_norm,
+                openfoam_grad=False,
+                standardize=cfg.features.standardize,
+                standardize_stats=feature_stats,
+                dtype=dtype,
+            )
         cal_inv = val_ds_cal.tensors[0]
         cal_out = _predict_dataset(
             model,
@@ -531,17 +652,20 @@ def evaluate_tbnn_cases(
     all_test_inv: list[torch.Tensor] = []
 
     for case in test_cases:
-        ds, _ = prepare_tbnn_features(
-            [case],
-            scaling=cfg.features.scaling,
-            invariant_set=cfg.features.invariant_set,
-            invariant_norm=cfg.features.invariant_norm,
-            max_norm=cfg.features.max_norm,
-            openfoam_grad=False,
-            standardize=cfg.features.standardize,
-            standardize_stats=feature_stats,
-            dtype=dtype,
-        )
+        if test_datasets is not None and case.name in test_datasets:
+            ds = test_datasets[case.name]
+        else:
+            ds, _ = prepare_tbnn_features(
+                [case],
+                scaling=cfg.features.scaling,
+                invariant_set=cfg.features.invariant_set,
+                invariant_norm=cfg.features.invariant_norm,
+                max_norm=cfg.features.max_norm,
+                openfoam_grad=False,
+                standardize=cfg.features.standardize,
+                standardize_stats=feature_stats,
+                dtype=dtype,
+            )
         raw_out = _predict_dataset(model, ds, device=device, enforce_realizability=False)
         b_pred_raw = raw_out["b_pred"]
         b_ref = raw_out["b_ref"]
@@ -1010,6 +1134,7 @@ def train_tbnn(
     device_str: str = "auto",
     run_dir: str | Path | None = None,
     skip_eval: bool = False,
+    split_cache: dict[str, Any] | None = None,
 ) -> tuple[Path, dict[str, Any] | None]:
     """Train a TBNN turbulence closure with leave-Re-out validation and provenance capture."""
     device = resolve_device(device_str)
@@ -1032,26 +1157,8 @@ def train_tbnn(
     metadata["coupling_regime"] = cfg.training.coupling_regime
     metadata["solver_in_the_loop"] = bool(cfg.training.solver_in_the_loop)
 
-    train_cases, val_cases, test_cases = _load_split_cases(cfg)
-    train_ds, feature_stats = prepare_tbnn_features(
-        train_cases,
-        scaling=cfg.features.scaling,
-        invariant_set=cfg.features.invariant_set,
-        invariant_norm=cfg.features.invariant_norm,
-        max_norm=cfg.features.max_norm,
-        standardize=cfg.features.standardize,
-        standardize_stats=None,
-        dtype=dtype,
-    )
-    val_ds, _ = prepare_tbnn_features(
-        val_cases,
-        scaling=cfg.features.scaling,
-        invariant_set=cfg.features.invariant_set,
-        invariant_norm=cfg.features.invariant_norm,
-        max_norm=cfg.features.max_norm,
-        standardize=cfg.features.standardize,
-        standardize_stats=feature_stats,
-        dtype=dtype,
+    train_cases, val_cases, test_cases, train_ds, val_ds, test_datasets, feature_stats = (
+        _load_or_cache_split_features(cfg, dtype=dtype, split_cache=split_cache)
     )
     (out_dir / "feature_stats.json").write_text(
         json.dumps(feature_stats, indent=2), encoding="utf-8"
@@ -1093,13 +1200,21 @@ def train_tbnn(
     shuffle_gen: torch.Generator | None = None
     optimizer: torch.optim.Optimizer | None = None
     scheduler: torch.optim.lr_scheduler.LRScheduler | None = None
+    cuda_graph: torch.cuda.CUDAGraph | None = None
+    static_idx: torch.Tensor | None = None
+    static_idxs: list[torch.Tensor] | None = None
+    static_loss_t: torch.Tensor | None = None
+    lr_tensor: torch.Tensor | None = None
     metrics: dict[str, Any] | None = None
 
+    # Keep lightweight OS RSS + CUDA VRAM telemetry always on; disable CPython tracemalloc
+    # hook on CUDA runs where per-allocation stack capture adds ~20% CPU loop overhead.
+    track_py_alloc = device.type != "cuda"
     telemetry = HardwareTelemetry(
         device=device,
         dtype=dtype,
         label="tbnn",
-        track_tracemalloc=True,
+        track_tracemalloc=track_py_alloc,
         reset_cuda_peak=True,
     )
 
@@ -1154,20 +1269,6 @@ def train_tbnn(
             use_fused = device.type == "cuda" and all(
                 p.is_cuda and p.is_floating_point() for p in trainable_params
             )
-            optimizer = torch.optim.AdamW(
-                trainable_params,
-                lr=cfg.training.lr,
-                weight_decay=cfg.training.weight_decay,
-                fused=use_fused,
-            )
-            scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-                optimizer,
-                T_max=max(cfg.training.epochs, 1),
-                eta_min=cfg.training.min_lr,
-            )
-            metadata["preload_to_device"] = preload_tensors
-            metadata["fused_adamw"] = use_fused
-
             use_ensemble_bootstrap = (
                 isinstance(model, DeepEnsembleTBNN) and cfg.training.ensemble_bootstrap
             )
@@ -1236,9 +1337,161 @@ def train_tbnn(
                             )
                     offset += n_pts_c
 
+            can_cuda_graph = (
+                device.type == "cuda"
+                and preload_tensors
+                and use_fused
+                and not sitl_cases
+                and float(cfg.model.dropout) == 0.0
+                and n_train >= batch_size
+            )
+            use_cuda_graph = False
+            if can_cuda_graph:
+                try:
+                    init_params_snapshot = [p.detach().clone() for p in trainable_params]
+                    lr_tensor = torch.tensor(
+                        float(cfg.training.lr), device=device, dtype=torch.float32
+                    )
+                    optimizer = torch.optim.AdamW(
+                        trainable_params,
+                        lr=lr_tensor,
+                        weight_decay=cfg.training.weight_decay,
+                        fused=True,
+                        capturable=True,
+                    )
+                    static_loss_t = torch.zeros((), device=device, dtype=accum_dtype)
+                    if use_ensemble_bootstrap:
+                        assert isinstance(model, DeepEnsembleTBNN)
+                        static_idxs = [
+                            torch.zeros(batch_size, device=device, dtype=torch.long)
+                            for _ in range(model.ensemble_size)
+                        ]
+                    else:
+                        static_idx = torch.zeros(batch_size, device=device, dtype=torch.long)
+
+                    # Warm up cuBLAS / autograd buffers on a side stream before graph capture
+                    warmup_stream = torch.cuda.Stream(device=device)
+                    warmup_stream.wait_stream(torch.cuda.current_stream(device=device))
+                    model.train()
+                    _set_stream_warn = getattr(
+                        torch.autograd.graph,
+                        "set_warn_on_accumulate_grad_stream_mismatch",
+                        None,
+                    )
+                    if callable(_set_stream_warn):
+                        _set_stream_warn(False)
+                    try:
+                        with torch.cuda.stream(warmup_stream):
+                            for _ in range(3):
+                                optimizer.zero_grad(set_to_none=False)
+                                if use_ensemble_bootstrap:
+                                    assert static_idxs is not None
+                                    l_w = _compute_batch_loss(
+                                        model,
+                                        [train_inv_d[si] for si in static_idxs],
+                                        [train_basis_d[si] for si in static_idxs],
+                                        [train_b_ref_d[si] for si in static_idxs],
+                                        cfg,
+                                    )
+                                else:
+                                    assert static_idx is not None
+                                    l_w = _compute_batch_loss(
+                                        model,
+                                        train_inv_d[static_idx],
+                                        train_basis_d[static_idx],
+                                        train_b_ref_d[static_idx],
+                                        cfg,
+                                    )
+                                l_w.backward()
+                                if cfg.training.grad_clip is not None:
+                                    torch.nn.utils.clip_grad_norm_(
+                                        trainable_params, cfg.training.grad_clip
+                                    )
+                                optimizer.step()
+                                del l_w
+                        torch.cuda.current_stream(device=device).wait_stream(warmup_stream)
+
+                        cuda_graph = torch.cuda.CUDAGraph()
+                        with torch.cuda.graph(cuda_graph, stream=warmup_stream):
+                            optimizer.zero_grad(set_to_none=False)
+                            if use_ensemble_bootstrap:
+                                assert static_idxs is not None
+                                l_g = _compute_batch_loss(
+                                    model,
+                                    [train_inv_d[si] for si in static_idxs],
+                                    [train_basis_d[si] for si in static_idxs],
+                                    [train_b_ref_d[si] for si in static_idxs],
+                                    cfg,
+                                )
+                            else:
+                                assert static_idx is not None
+                                l_g = _compute_batch_loss(
+                                    model,
+                                    train_inv_d[static_idx],
+                                    train_basis_d[static_idx],
+                                    train_b_ref_d[static_idx],
+                                    cfg,
+                                )
+                            l_g.backward()
+                            if cfg.training.grad_clip is not None:
+                                torch.nn.utils.clip_grad_norm_(
+                                    trainable_params, cfg.training.grad_clip
+                                )
+                            optimizer.step()
+                            static_loss_t.add_(l_g.detach().to(accum_dtype))
+                    finally:
+                        if callable(_set_stream_warn):
+                            _set_stream_warn(True)
+
+                    # Restore exact initial weights & zero optimizer state in-place so epoch 1
+                    # starts bit-for-bit identical to eager execution
+                    with torch.no_grad():
+                        for p_cur, p_init in zip(trainable_params, init_params_snapshot, strict=True):
+                            p_cur.copy_(p_init)
+                            if p_cur.grad is not None:
+                                p_cur.grad.zero_()
+                        for st_dict in optimizer.state.values():
+                            for st_val in st_dict.values():
+                                if isinstance(st_val, torch.Tensor):
+                                    st_val.zero_()
+                    del init_params_snapshot
+                    static_loss_t.zero_()
+                    use_cuda_graph = True
+                except RuntimeError:
+                    cuda_graph = None
+                    static_idx = None
+                    static_idxs = None
+                    static_loss_t = None
+                    lr_tensor = None
+                    use_cuda_graph = False
+
+            if not use_cuda_graph:
+                optimizer = torch.optim.AdamW(
+                    trainable_params,
+                    lr=cfg.training.lr,
+                    weight_decay=cfg.training.weight_decay,
+                    fused=use_fused,
+                )
+                scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+                    optimizer,
+                    T_max=max(cfg.training.epochs, 1),
+                    eta_min=cfg.training.min_lr,
+                )
+            metadata["preload_to_device"] = preload_tensors
+            metadata["fused_adamw"] = use_fused
+            metadata["cuda_graph"] = use_cuda_graph
+
+            t_max_epochs = max(cfg.training.epochs, 1)
+            n_full_batches_end = (n_train // batch_size) * batch_size
+
             for epoch in range(1, cfg.training.epochs + 1):
                 model.train()
-                running_loss_t = torch.zeros((), device=device, dtype=accum_dtype)
+                if use_cuda_graph:
+                    assert static_loss_t is not None and cuda_graph is not None
+                    static_loss_t.zero_()
+                    running_loss_t = static_loss_t
+                else:
+                    running_loss_t = torch.zeros((), device=device, dtype=accum_dtype)
                 n_batches = 0
                 if use_ensemble_bootstrap:
                     assert isinstance(model, DeepEnsembleTBNN)
@@ -1264,36 +1517,62 @@ def train_tbnn(
                             )
                             for _ in range(model.ensemble_size)
                         ]
-                    for start in range(0, n_train, batch_size):
-                        end = min(start + batch_size, n_train)
-                        if preload_tensors:
-                            inv_list = [train_inv_d[p[start:end]] for p in member_perms]
-                            basis_list = [train_basis_d[p[start:end]] for p in member_perms]
-                            b_ref_list = [train_b_ref_d[p[start:end]] for p in member_perms]
-                        else:
-                            inv_list = [
-                                train_inv_d[p[start:end]].to(device, non_blocking=True)
-                                for p in member_perms
-                            ]
-                            basis_list = [
-                                train_basis_d[p[start:end]].to(device, non_blocking=True)
-                                for p in member_perms
-                            ]
-                            b_ref_list = [
-                                train_b_ref_d[p[start:end]].to(device, non_blocking=True)
-                                for p in member_perms
-                            ]
+                    if use_cuda_graph:
+                        assert static_idxs is not None and cuda_graph is not None
+                        for start in range(0, n_full_batches_end, batch_size):
+                            end = start + batch_size
+                            for si, p_m in zip(static_idxs, member_perms, strict=True):
+                                si.copy_(p_m[start:end])
+                            cuda_graph.replay()
+                            n_batches += 1
+                        if n_full_batches_end < n_train:
+                            inv_list = [train_inv_d[p[n_full_batches_end:n_train]] for p in member_perms]
+                            basis_list = [train_basis_d[p[n_full_batches_end:n_train]] for p in member_perms]
+                            b_ref_list = [train_b_ref_d[p[n_full_batches_end:n_train]] for p in member_perms]
+                            optimizer.zero_grad(set_to_none=False)
+                            loss = _compute_batch_loss(model, inv_list, basis_list, b_ref_list, cfg)
+                            loss.backward()
+                            if cfg.training.grad_clip is not None:
+                                torch.nn.utils.clip_grad_norm_(
+                                    trainable_params, cfg.training.grad_clip
+                                )
+                            optimizer.step()
+                            running_loss_t.add_(loss.detach().to(accum_dtype))
+                            del loss, inv_list, basis_list, b_ref_list
+                            n_batches += 1
+                    else:
+                        for start in range(0, n_train, batch_size):
+                            end = min(start + batch_size, n_train)
+                            if preload_tensors:
+                                inv_list = [train_inv_d[p[start:end]] for p in member_perms]
+                                basis_list = [train_basis_d[p[start:end]] for p in member_perms]
+                                b_ref_list = [train_b_ref_d[p[start:end]] for p in member_perms]
+                            else:
+                                inv_list = [
+                                    train_inv_d[p[start:end]].to(device, non_blocking=True)
+                                    for p in member_perms
+                                ]
+                                basis_list = [
+                                    train_basis_d[p[start:end]].to(device, non_blocking=True)
+                                    for p in member_perms
+                                ]
+                                b_ref_list = [
+                                    train_b_ref_d[p[start:end]].to(device, non_blocking=True)
+                                    for p in member_perms
+                                ]
 
-                        optimizer.zero_grad(set_to_none=True)
-                        loss = _compute_batch_loss(model, inv_list, basis_list, b_ref_list, cfg)
-                        loss.backward()
-                        if cfg.training.grad_clip is not None:
-                            torch.nn.utils.clip_grad_norm_(trainable_params, cfg.training.grad_clip)
-                        optimizer.step()
+                            optimizer.zero_grad(set_to_none=True)
+                            loss = _compute_batch_loss(model, inv_list, basis_list, b_ref_list, cfg)
+                            loss.backward()
+                            if cfg.training.grad_clip is not None:
+                                torch.nn.utils.clip_grad_norm_(
+                                    trainable_params, cfg.training.grad_clip
+                                )
+                            optimizer.step()
 
-                        running_loss_t.add_(loss.detach().to(accum_dtype))
-                        del loss, inv_list, basis_list, b_ref_list
-                        n_batches += 1
+                            running_loss_t.add_(loss.detach().to(accum_dtype))
+                            del loss, inv_list, basis_list, b_ref_list
+                            n_batches += 1
                     del member_perms
                 else:
                     if sample_weights_d is not None:
@@ -1306,29 +1585,54 @@ def train_tbnn(
                     else:
                         perm = torch.randperm(n_train, device=shuffle_dev, generator=shuffle_gen)
 
-                    # Gather per mini-batch directly in VRAM (avoids duplicating the full training
-                    # dataset on GPU while keeping H2D traffic at zero when preload_tensors=True)
-                    for start in range(0, n_train, batch_size):
-                        idx = perm[start : start + batch_size]
-                        if preload_tensors:
+                    if use_cuda_graph:
+                        assert static_idx is not None and cuda_graph is not None
+                        for start in range(0, n_full_batches_end, batch_size):
+                            static_idx.copy_(perm[start : start + batch_size])
+                            cuda_graph.replay()
+                            n_batches += 1
+                        if n_full_batches_end < n_train:
+                            idx = perm[n_full_batches_end:n_train]
                             inv_d = train_inv_d[idx]
                             basis_d = train_basis_d[idx]
                             b_ref_d = train_b_ref_d[idx]
-                        else:
-                            inv_d = train_inv_d[idx].to(device, non_blocking=True)
-                            basis_d = train_basis_d[idx].to(device, non_blocking=True)
-                            b_ref_d = train_b_ref_d[idx].to(device, non_blocking=True)
+                            optimizer.zero_grad(set_to_none=False)
+                            loss = _compute_batch_loss(model, inv_d, basis_d, b_ref_d, cfg)
+                            loss.backward()
+                            if cfg.training.grad_clip is not None:
+                                torch.nn.utils.clip_grad_norm_(
+                                    trainable_params, cfg.training.grad_clip
+                                )
+                            optimizer.step()
+                            running_loss_t.add_(loss.detach().to(accum_dtype))
+                            del loss, inv_d, basis_d, b_ref_d
+                            n_batches += 1
+                    else:
+                        # Gather per mini-batch directly in VRAM (avoids duplicating the full training
+                        # dataset on GPU while keeping H2D traffic at zero when preload_tensors=True)
+                        for start in range(0, n_train, batch_size):
+                            idx = perm[start : start + batch_size]
+                            if preload_tensors:
+                                inv_d = train_inv_d[idx]
+                                basis_d = train_basis_d[idx]
+                                b_ref_d = train_b_ref_d[idx]
+                            else:
+                                inv_d = train_inv_d[idx].to(device, non_blocking=True)
+                                basis_d = train_basis_d[idx].to(device, non_blocking=True)
+                                b_ref_d = train_b_ref_d[idx].to(device, non_blocking=True)
 
-                        optimizer.zero_grad(set_to_none=True)
-                        loss = _compute_batch_loss(model, inv_d, basis_d, b_ref_d, cfg)
-                        loss.backward()
-                        if cfg.training.grad_clip is not None:
-                            torch.nn.utils.clip_grad_norm_(trainable_params, cfg.training.grad_clip)
-                        optimizer.step()
+                            optimizer.zero_grad(set_to_none=True)
+                            loss = _compute_batch_loss(model, inv_d, basis_d, b_ref_d, cfg)
+                            loss.backward()
+                            if cfg.training.grad_clip is not None:
+                                torch.nn.utils.clip_grad_norm_(
+                                    trainable_params, cfg.training.grad_clip
+                                )
+                            optimizer.step()
 
-                        running_loss_t.add_(loss.detach().to(accum_dtype))
-                        del loss, inv_d, basis_d, b_ref_d
-                        n_batches += 1
+                            running_loss_t.add_(loss.detach().to(accum_dtype))
+                            del loss, inv_d, basis_d, b_ref_d
+                            n_batches += 1
                     del perm
 
                 vel_ap_loss_val: float | None = None
@@ -1373,10 +1677,23 @@ def train_tbnn(
                         del inv_sc, bas_sc, b_pred_sc, out_sc, vel_mse, sitl_loss
                     vel_ap_loss_val = float(np.mean(vel_losses))
 
-                scheduler.step()
+                if use_cuda_graph:
+                    assert lr_tensor is not None
+                    lr_now = float(
+                        cfg.training.min_lr
+                        + 0.5
+                        * (cfg.training.lr - cfg.training.min_lr)
+                        * (1.0 + math.cos(math.pi * epoch / t_max_epochs))
+                    )
+                    lr_tensor.fill_(lr_now)
+                else:
+                    assert scheduler is not None
+                    scheduler.step()
+                    lr_now = float(optimizer.param_groups[0]["lr"])
                 # Synchronize with CPU only once per epoch (training loss + validation metrics)
                 train_loss = float(running_loss_t.item()) / max(n_batches, 1)
-                del running_loss_t
+                if not use_cuda_graph:
+                    del running_loss_t
                 val_mse, val_real_viol = _evaluate_val_epoch(
                     model, val_inv_d, val_basis_d, val_b_ref_d, device=device
                 )
@@ -1387,7 +1704,6 @@ def train_tbnn(
                         k: v.detach().cpu().clone() for k, v in model.state_dict().items()
                     }
 
-                lr_now = optimizer.param_groups[0]["lr"]
                 hist_entry: dict[str, Any] = {
                     "epoch": epoch,
                     "train_loss": train_loss,
@@ -1429,7 +1745,12 @@ def train_tbnn(
             )
         telemetry.record_stage("training", train_stage_report)
 
-        # Release training/validation VRAM buffers and optimizer state before post-training eval
+        # Release training/validation VRAM buffers, CUDA graph pool, and optimizer state before eval
+        cuda_graph = None
+        static_idx = None
+        static_idxs = None
+        static_loss_t = None
+        lr_tensor = None
         train_inv_d = train_basis_d = train_b_ref_d = None
         val_inv_d = val_basis_d = val_b_ref_d = None
         sample_weights_d = None
@@ -1437,6 +1758,7 @@ def train_tbnn(
         optimizer = None
         scheduler = None
         if device.type == "cuda":
+            gc.collect()
             torch.cuda.empty_cache()
 
         _save_tbnn_checkpoint(ckpt_dir / "last.pt", model, cfg, feature_stats, best_val_loss)
@@ -1456,7 +1778,7 @@ def train_tbnn(
                 device=device,
                 dtype=dtype,
                 label="tbnn_eval",
-                track_tracemalloc=True,
+                track_tracemalloc=track_py_alloc,
                 reset_cuda_peak=False,
             ) as eval_tel:
                 metrics = evaluate_tbnn_cases(
@@ -1469,6 +1791,8 @@ def train_tbnn(
                     dtype=dtype,
                     history=history,
                     val_cases=val_cases,
+                    val_ds=val_ds,
+                    test_datasets=test_datasets,
                 )
             telemetry.record_stage("evaluation", eval_tel.report)
             ov = metrics["overall_test"]
@@ -1557,6 +1881,11 @@ def train_tbnn(
             telemetry.stop()
         # Release all GPU references and return cached blocks to CUDA between suite/pytest runs
         del (
+            cuda_graph,
+            static_idx,
+            static_idxs,
+            static_loss_t,
+            lr_tensor,
             train_inv_d,
             train_basis_d,
             train_b_ref_d,
