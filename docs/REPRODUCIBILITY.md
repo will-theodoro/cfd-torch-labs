@@ -238,6 +238,30 @@ To implement and benchmark a new turbulence closure against Gen 0–2 on identic
 
 ---
 
+## Registered Models Summary
+
+The table below covers every entry in `MODEL_REGISTRY` (`src/core/registry.py:47`, `[code]`) plus the two non-learned linear baselines evaluated alongside them in `src/benchmarks/duct_anisotropy.py:130-169` `[code]`. Trainable parameter counts (`[measured]`) were computed at default class hyperparameters (`hidden_dim=30, num_layers=8` for `ling_tbnn`; `hidden_dim=64, num_blocks=4` for residual/UQ/Wu-2019/Gen-5 models; `ensemble_size=5` for `ensemble_tbnn`) using:
+
+```bash
+uv run --no-sync python -c "import src.models.turbulence; from src.core.registry import MODEL_REGISTRY; [print(f'{k:22s} | {MODEL_REGISTRY.get(k).__name__:22s} | def={sum(p.numel() for p in MODEL_REGISTRY.get(k)().parameters()):7d} | pope5={sum(p.numel() for p in MODEL_REGISTRY.get(k)(n_invariants=5).parameters()):7d} | wu47={sum(p.numel() for p in MODEL_REGISTRY.get(k)(n_invariants=47).parameters()):7d} | real={MODEL_REGISTRY.get(k)().realizability_mode}') for k in MODEL_REGISTRY.list()]"
+```
+
+| model | class | features | params `[measured]` | symmetry (`O(3)` vs `SO(3)`) | realizability mode | Rust/OpenFOAM ABI support |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `Exact Boussinesq` *(baseline)* | Analytical ($b = -C_\mu (k/\varepsilon) S$, `src/benchmarks/duct_anisotropy.py:133` `[code]`) | `S_hat` only ($C_\mu = 0.09$) | `0` `[code]` | Static $O(3)$ ($\det Q = \pm 1$) `[code]` | None (post-hoc check only) `[code]` | Native analytical / trivial baseline |
+| `SST nut_rans` *(baseline)* | Frozen RANS field ($b = -(\nu_{t,\text{RANS}}/k) S$, `src/benchmarks/duct_anisotropy.py:143` `[code]`) | `nut_rans`, `k`, `S` | `0` `[code]` | Static $O(3)$ ($\det Q = \pm 1$) `[code]` | None (post-hoc check only) `[code]` | Native OpenFOAM `kOmegaSST` field `[code]` |
+| `boussinesq` | `BoussinesqBaseline` (`src/models/turbulence/base.py:127` `[code]`) | `pope5` or `wu47` (ignored; uses $T^{(1)}$) | `0` (default / `pope5` / `wu47`) | Static $O(3)$ ($\det Q = \pm 1$) `[code]` | Default `"none"` (supports `"project"`, `"hard_spectral"`) `[code]` | TorchScript + JSON ABI v1.1 (`scripts/openfoam/export_tbnn_openfoam.py:136-217` `[code]`) |
+| `ling_tbnn` | `LingTBNN` (`src/models/turbulence/ling2016.py:12` `[code]`) | Default `pope5`; ablation `wu47` | `7,000` (`pope5`) / `8,260` (`wu47`) | Static $O(3)$ (`pope5`); $SO(3)$ (`wu47`: 27 even / 20 odd under $O(3)\setminus SO(3)$, `src/physics/turbulence/wu2018_invariants.py:14-17` `[code]`) | Default `"none"` (*Baseline Exception*; supports `"project"`, `"hard_spectral"`) `[code]` | TorchScript + JSON ABI v1.1 (`scripts/openfoam/export_tbnn_openfoam.py:136-217` `[code]`) |
+| `residual_tbnn` | `ResidualTBNN` (`src/models/turbulence/wu2018_residual.py:28` `[code]`) | `pope5` or `wu47` | `34,954` (`pope5`) / `37,642` (`wu47`) | Static $O(3)$ (`pope5`); $SO(3)$ (`wu47`) `[code]` | Default `"none"` (supports `"project"`, `"hard_spectral"`) `[code]` | TorchScript + JSON ABI v1.1 (`scripts/openfoam/export_tbnn_openfoam.py:136-217` `[code]`) |
+| `wu2019_optimal_nut` | `Wu2019OptimalNutTBNN` (`src/models/turbulence/wu2019_optimal_nut.py:26` `[code]`) | Default `wu47` (supports `pope5`) | `37,642` (`wu47` default) / `34,954` (`pope5`) | $SO(3)$ (`wu47`); Static $O(3)$ (`pope5`) `[code]` | Default `"none"` (supports `"project"`, `"hard_spectral"`) `[code]` | TorchScript + JSON `state_dict` exported (`scripts/openfoam/export_tbnn_openfoam.py:181-213` `[code]`); native external C++/Rust dual-head Gram–Schmidt dispatch `[unverified]` |
+| `heteroscedastic_tbnn` | `HeteroscedasticTBNN` (`src/models/turbulence/uq_ensemble.py:31` `[code]`) | `pope5` or `wu47` | `35,019` (`pope5`) / `37,707` (`wu47`) | Static $O(3)$ (`pope5`); $SO(3)$ (`wu47`) `[code]` | Default `"none"` (supports `"project"`, `"hard_spectral"`) `[code]` | TorchScript + JSON ABI v1.1 (`min_log_var`/`max_log_var` serialized, `scripts/openfoam/export_tbnn_openfoam.py:186-211` `[code]`) |
+| `ensemble_tbnn` | `DeepEnsembleTBNN` (`src/models/turbulence/uq_ensemble.py:156` `[code]`) | `pope5` or `wu47` ($M=5$ members) | `175,095` (`pope5`) / `188,535` (`wu47`) | Static $O(3)$ (`pope5`); $SO(3)$ (`wu47`) `[code]` | Default `"none"` (propagated to members; supports `"project"`, `"hard_spectral"`) `[code]` | TorchScript + JSON ABI v1.1 (`scripts/openfoam/export_tbnn_openfoam.py:188-211` `[code]`) |
+| `implicit_rans_tbnn` | `ImplicitRansTBNN` (`src/models/turbulence/gen5_implicit_rans.py:10` `[code]`) | `pope5` or `wu47` | `34,954` (`pope5`) / `37,642` (`wu47`) | Static $O(3)$ (`pope5`); $SO(3)$ (`wu47`) `[code]` | Default `"hard_spectral"` ($C^\infty$ `soft_lumley_realizable_map`, `src/models/turbulence/gen5_implicit_rans.py:21-25` `[code]`) | Shares `ResidualTBNN` `state_dict` for TorchScript + JSON export; note `OpenFOAMTBNNWrapper` applies `project_realizable` rather than `soft_lumley_realizable_map` (`scripts/openfoam/export_tbnn_openfoam.py:118-119` `[code]`); external Rust/C++ `"hard_spectral"` parity `[unverified]` |
+
+*Note:* Individual YAML presets can override depth/width (e.g., `num_blocks: 3` in older duct configs yields fewer parameters than the `num_blocks=4` class default above). None of the registered closures satisfy full time-dependent material objectivity ($Q(t)$) because the mean rotation-rate tensor $R$ transforms non-objectively without a frame-rotation correction (`src/physics/turbulence/kinematics.py` `[code]`).
+
+---
+
 ## Hardware Telemetry & Memory Profiling
 
 Every `train_tbnn` and `train_pinn` run automatically writes `hardware_telemetry.json` into its run directory (`outputs/runs/<experiment>_<timestamp>/`) using [`src/utils/telemetry.py`](../src/utils/telemetry.py) (zero mandatory external dependencies beyond stdlib + `torch.cuda`, with optional `psutil` RSS support and native Win32/`/proc` fallbacks).

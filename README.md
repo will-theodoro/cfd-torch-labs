@@ -181,6 +181,12 @@ Every guarantee below is **implemented in `src/` and enforced by automated `pyte
 | **Lumley Realizability &amp; $C^\infty$ Regularity** | Reports **raw** vs. **post-projection** (`project_realizable`, $C^0$ at 1C/2C boundaries) violation rates separately, and provides `soft_lumley_realizable_map` (`realizability_mode="hard_spectral"`) for $C^\infty$ $O(3)$-equivariant hard realizability by construction (`0%` violations at $\|b\|_F \sim 10^3$, `gradcheck`-verified at 1C/2C/3C states). | `tests/physics/test_realizability.py` (`float32` + `float64`, `gradcheck`) |
 | **Anti-Leakage &amp; *A Posteriori* Coupling Labels** | Strictly physical splits (**leave-Re-out** / **leave-geometry-out**), train-only standardization statistics, and explicit canonical coupling labels (`frozen-RANS`, `semi-coupled`, `full-coupled-RANS`) on all *a posteriori* evaluations. | `tests/integration/test_audit_fixes.py`, `tests/solvers/test_aposteriori_solver.py` |
 
+### Documentation for Scientific Use
+
+- **[`docs/PROTOCOL.md`](docs/PROTOCOL.md)** — Confirmatory experimental protocol (`status: frozen`, tag `protocol-v1`): temporal separation of exploratory vs. pre-registered confirmatory benchmarks, falsifiable hypotheses (H1–H5), primary metrics, Holm–Bonferroni / TOST statistics, and threats to validity.
+- **[`docs/DATA_CARD.md`](docs/DATA_CARD.md)** — Structured data card (Gebru et al., 2021) for the McConkey et al. (2021/2024) curated DNS/LES dataset (SHA-256 checksums, case counts, physical caveats, splits, CC BY 4.0 attribution) and the non-physical synthetic square-duct verification harness.
+- **[`docs/REPRODUCIBILITY.md`](docs/REPRODUCIBILITY.md)** — Scenario-by-scenario execution cookbook, registered model comparison table (`MODEL_REGISTRY`), and CPU/CUDA hardware telemetry schema.
+
 ---
 
 ## Hardware Telemetry &amp; Memory Profile
