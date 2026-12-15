@@ -8,13 +8,14 @@
 [![Docs: Interactive KaTeX](https://img.shields.io/badge/Docs-Interactive%20Mindmaps-0ea5e9.svg)](https://will-theodoro.github.io/cfd-torch-labs/)
 [![Notebooks: Jupyter / Colab](https://img.shields.io/badge/Notebooks-9%20Interactive%20Labs-F37626.svg?logo=jupyter)](notebooks/README.md)
 
-**Scientific Machine Learning for Computational Fluid Dynamics in PyTorch (CUDA / Apple MPS / CPU), with automated `float64` numerical verification tests.**
-Combines 2D Navier–Stokes **PINNs** (Ghia 1982: `1.07%` rel. $L_2$) and the evolution of **$SO(3)$-equivariant TBNN** turbulence closures from Ling et al. (2016) to Wu et al. (2018/2019), Deep Ensemble + split-conformal UQ, OpenFOAM export, and 2D *a posteriori* secondary-flow RANS validation.
+**$SO(3)$-equivariant TBNN turbulence closures** (Ling 2016 → Wu 2018/2019 + split-conformal UQ) and 2D Navier–Stokes **PINNs** (`1.07%` rel. $L_2$ vs. Ghia 1982) in PyTorch (CUDA / Apple MPS / CPU), backed by automated `float64` numerical verification.
+Trains and verifies realizable Reynolds-stress models in Python, then deploys zero-LibTorch JSON/C-ABI weights along an end-to-end **`PyTorch → Rust/C-ABI → OpenFOAM-11`** bridge for coupled RANS simulation.
 
 <p align="center">
   <img src="https://will-theodoro.github.io/cfd-torch-labs/assets/figures/tbnn_aposteriori_secondary_flow.png" alt="Real McConkey/Pinelli 96x96 stretched-mesh square-duct Re=2000 secondary flow: Real DNS u_ref, DNS-b_ref Driven, Linear Boussinesq, and Wu (2018) 47-invariant Deep Ensemble TBNN" width="100%">
   <br>
-  <em><b>Real McConkey et al. (2021) / Pinelli (2010) square-duct DNS (unseen Re = 2000, 96×96 wall-stretched cross-section):</b> 4-panel a posteriori comparison of (1) real DNS secondary velocity <code>u_ref</code> (peak 0.0098), (2) our 2D stretched-mesh solver driven by DNS <code>b_ref</code> and <code>k_ref</code> (9.29% rel-L2, r = 0.9986), (3) linear Boussinesq / k-ω SST (V = W = 0, 100% error), and (4) bootstrapped Wu (2018) 47-invariant Deep Ensemble TBNN using RANS k (recovers the 8 corner vortices with r = 0.8456, 66.9% rel-L2, ~45% peak overshoot, and residual core artifacts reflecting RANS k discrepancy and 2nd-derivative amplification).</em>
+  <em><b>Unseen McConkey/Pinelli square-duct DNS (Re = 2000, 96×96 stretched mesh):</b> (1) real DNS <code>u_ref</code>, (2) 2D solver driven by DNS <code>b_ref, k_ref</code> (<code>r = 0.9986</code>), (3) linear Boussinesq / k-ω SST (<code>V = W = 0</code>), and (4) Wu-47 Deep Ensemble TBNN (RANS <code>k</code>).<br>
+  <b>Key finding:</b> TBNN recovers all 8 Prandtl corner vortices with <code>r = 0.8456</code> correlation against real DNS where linear Boussinesq fails with <code>100%</code> error (see Track 2 below for full <code>rel-L2</code> &amp; overshoot breakdown).</em>
 </p>
 
 ---
@@ -28,24 +29,42 @@ uv sync --group dev                    # Or: pip install -e .
 uv run python run.py --method tbnn --config configs/turbulence/gen2_wu2018_2019_uq/wu2018_47inv_ensemble_uq_synthetic.yaml
 ```
 
-> **Want to run a cross-generation benchmark suite, compose Hydra overrides, run the Cavity PINN, or execute tests?**
-> ```bash
-> uv run python run.py --method tbnn dataset=duct_synthetic features=wu2018_wu47 model=wu2019_optimal_nut training.epochs=60
-> uv run python scripts/run_benchmark_suite.py --suite configs/turbulence/suites/leave_re_out_duct_synthetic.yaml
-> uv run python run.py --method pinn --config configs/pinn/cavity_re100_primitive.yaml  # Adam + L-BFGS + Ghia (1982) V&V
-> uv run pytest -v                                                                     # 126 tests (124 CPU + 2 CUDA): float64 MMS/GCI, O(3) Haar, hard Lumley, Wu-2019, conformal UQ, telemetry & notebooks
-> uv run pytest -v --telemetry tests/integration/test_tbnn_pipeline.py                 # Optional per-test CPU/RAM & CUDA/VRAM telemetry summary table
-> ```
->
-> 📖 **Full step-by-step guide by scenario:** **[`docs/REPRODUCIBILITY.md`](docs/REPRODUCIBILITY.md)** · 📓 **Interactive Jupyter / Google Colab labs (9 notebooks):** **[`notebooks/README.md`](notebooks/README.md)**.
+📖 **Full step-by-step guide by scenario:** **[`docs/REPRODUCIBILITY.md`](docs/REPRODUCIBILITY.md)** · 📓 **Interactive Jupyter / Google Colab labs (9 notebooks):** **[`notebooks/README.md`](notebooks/README.md)**.
+
+<details>
+<summary><b>More commands: Hydra overrides, cross-generation benchmark suites, Cavity PINN &amp; pytest telemetry</b></summary>
+
+```bash
+uv run python run.py --method tbnn dataset=duct_synthetic features=wu2018_wu47 model=wu2019_optimal_nut training.epochs=60
+uv run python scripts/run_benchmark_suite.py --suite configs/turbulence/suites/leave_re_out_duct_synthetic.yaml
+uv run python run.py --method pinn --config configs/pinn/cavity_re100_primitive.yaml  # Adam + L-BFGS + Ghia (1982) V&V
+uv run pytest -v                                                                     # 126 tests (124 CPU + 2 CUDA): float64 MMS/GCI, O(3) Haar, hard Lumley, Wu-2019, conformal UQ, telemetry & notebooks
+uv run pytest -v --telemetry tests/integration/test_tbnn_pipeline.py                 # Optional per-test CPU/RAM & CUDA/VRAM telemetry summary table
+```
+
+</details>
 
 ---
 
-## Interactive Documentation & Mindmaps (EN / PT-BR)
+## The Ecosystem
 
-Explore the offline KaTeX-rendered **interactive mindmaps** and **step-by-step derivations** published on GitHub Pages:
+End-to-end decoupled architecture (**`PyTorch → JSON ABI v1.1 / TorchScript → Rust C-ABI → OpenFOAM-11`**) keeping heavy native toolchains out of the Python research lab while sharing strict `float64`-verified contracts:
 
-👉 **[will-theodoro.github.io/cfd-torch-labs](https://will-theodoro.github.io/cfd-torch-labs/)**
+| Repository | Pipeline Stage | Core Scope & Interface Contract |
+| :--- | :--- | :--- |
+| **[`cfd-torch-labs`](https://github.com/will-theodoro/cfd-torch-labs)** *(this repo)* | **Training, `float64` V&V & UQ** | PyTorch PINNs & $SO(3)$-equivariant TBNN closures (Gen 0 → Gen 5), Lumley realizability, 5-DoF split-conformal UQ, 2D *a posteriori* duct solver, pure-Python OpenFOAM ASCII I/O, and `tbnn_weights.json` (ABI v1.1) / `tbnn_openfoam.pt` export. |
+| **[`cfd-kernels-rs`](https://github.com/will-theodoro/cfd-kernels-rs)** | **Rust / C-ABI Zero-LibTorch Inference** | High-performance Rust (`PyO3`/`maturin` + C-ABI v1.1) kernels for fast OpenFOAM field I/O, `float64` Pope/Wu tensor algebra, Lumley realizability, and zero-LibTorch TBNN + UQ inference from `tbnn_weights.json`. |
+| **[`cfd-openfoam-tbnn`](https://github.com/will-theodoro/cfd-openfoam-tbnn)** | **OpenFOAM-11 C++17 Closure** | Native OpenFOAM-11 (`wmake`) `tbnnNonlinearKE` `RASModel` and `tbnnFoam` solvers for coupled 3D *a posteriori* RANS validation with opt-in `USE_RUST_KERNELS` (C-ABI) and `USE_LIBTORCH` backends. |
+
+---
+
+## Interactive Documentation, Mindmaps & Notebooks (EN / PT-BR)
+
+- 👉 **Bilingual Interactive Mindmaps & Derivations (offline KaTeX on GitHub Pages):** **[will-theodoro.github.io/cfd-torch-labs](https://will-theodoro.github.io/cfd-torch-labs/)**
+- 📓 **9 Self-Contained Jupyter / Google Colab Notebooks ([`notebooks/README.md`](notebooks/README.md)):** Chronological walkthroughs across the PINN & TBNN evolution (thin wrappers over `src/` and Hydra `configs/`, with `MODE = "quick"` vs `"full"` and one-click Colab badges).
+
+<details>
+<summary><b>Browse all 5 Bilingual Mindmaps &amp; Conceptual Guides (EN / PT-BR)</b></summary>
 
 - **Fluid Mechanics & RANS:** Navier–Stokes, Reynolds decomposition, wall units, anisotropy, and Prandtl's 2nd-kind secondary flow ([EN](https://will-theodoro.github.io/cfd-torch-labs/en/mindmaps/01-mecanica-dos-fluidos.html) · [PT-BR](https://will-theodoro.github.io/cfd-torch-labs/mindmaps/01-mecanica-dos-fluidos.html))
 - **TBNN Architecture & Coupling:** Pope (1975) basis, Ling (2016) invariance, Lumley realizability, barycentric map ([EN](https://will-theodoro.github.io/cfd-torch-labs/en/mindmaps/02-tbnn.html) · [PT-BR](https://will-theodoro.github.io/cfd-torch-labs/mindmaps/02-tbnn.html))
@@ -53,9 +72,10 @@ Explore the offline KaTeX-rendered **interactive mindmaps** and **step-by-step d
 - **Conceptual Guide 01:** Complete derivations from continuum mechanics to Reynolds-stress anisotropy ([EN](https://will-theodoro.github.io/cfd-torch-labs/en/conceitos/01-mecanica-dos-fluidos.html) · [PT-BR](https://will-theodoro.github.io/cfd-torch-labs/conceitos/01-mecanica-dos-fluidos.html))
 - **Conceptual Guide 02:** TBNN Evolution — Pope (1975) → Wu (2018) 47 invariants, differentiable realizability, Deep Ensemble UQ & *a posteriori* duct RANS ([EN](https://will-theodoro.github.io/cfd-torch-labs/en/conceitos/02-tbnn-evolucao.html) · [PT-BR](https://will-theodoro.github.io/cfd-torch-labs/conceitos/02-tbnn-evolucao.html))
 
-### Interactive Jupyter & Google Colab Notebooks (`notebooks/`)
+</details>
 
-Nine self-contained interactive walkthrough notebooks ordered chronologically across the PINN & TBNN evolution (thin wrappers over `src/` and Hydra `configs/`, with `MODE = "quick"` vs `"full"` and one-click Colab badges — see **[`notebooks/README.md`](notebooks/README.md)**):
+<details>
+<summary><b>Browse all 9 Chronological Jupyter / Google Colab Notebooks (<code>notebooks/</code>)</b></summary>
 
 1. [`01_pinn_cavity_kovasznay_ghia1982.ipynb`](notebooks/01_pinn_cavity_kovasznay_ghia1982.ipynb) — Kovasznay `float64` MMS verification + Lid-Driven Cavity PINN + Ghia (1982) validation.
 2. [`02_pope_basis_so3_and_lumley_realizability.ipynb`](notebooks/02_pope_basis_so3_and_lumley_realizability.ipynb) — Pope (1975) basis, Wu (2018) 47-invariant rank/parity diagnostics, $SO(3)$ equivariance (`< 1e-11`), and Lumley barycentric triangle.
@@ -67,12 +87,21 @@ Nine self-contained interactive walkthrough notebooks ordered chronologically ac
 8. [`08_custom_closure_and_hydra_benchmark_guide.ipynb`](notebooks/08_custom_closure_and_hydra_benchmark_guide.ipynb) — **Researcher Guide:** implement & register a custom closure (`MODEL_REGISTRY`), pass the `float64` $SO(3)$ gate, and run multi-seed Hydra suites.
 9. [`09_pinn_streamfunction_and_cavity_re400.ipynb`](notebooks/09_pinn_streamfunction_and_cavity_re400.ipynb) — **Track 1 Advanced (PINNs):** `primitive` vs exact divergence-free `streamfunction` ($\nabla \cdot \mathbf{u} \equiv 0$) and $Re = 400$ Fourier-MLP cavity.
 
+</details>
+
 ---
 
 ## Benchmark Results & Numerical Verification
 
-- **Automated CI (`ubuntu-latest`, CPU):** **126 collected tests** (**124** run on CPU CI + **2** CUDA-only telemetry/VRAM leak guards) verifying `float64` Kovasznay MMS (`< 1e-11`), static $O(3)$ equivariance ($\det Q = \pm 1$, Haar/Mezzadri sampling), $SO(3)$ invariance across all 47 Wu invariants (`< 1e-11`, functional Jacobian rank 11, 27/20 $O(3)$ reflection parity), Pope-10 pointwise rank 5, closed-form 3×3 symmetric eigensolver parity + `gradcheck` + degenerate 1C/2C/3C gradients, $C^\infty$ hard spectral Lumley realizability (`0%` violations at $\|b\|_F \sim 10^3$), degenerate invariant std sanitization, Wu-2019 optimal $\nu_t^*$ orthogonality (`< 1e-12`), conservative $g^{(1)} > 0$ implicit/explicit splitting, uniform-solver split invariance (`exact_variable_viscosity_curl_2d`, 39× error reduction), full stretched-mesh solver MMS (`n = 33, 65, 129`, ~7:1 `tanh` stretch, order `2.00`, Roache GCI `0.047%`), MPS CPU-`float64` fallback, 5-DoF split-conformal UQ calibration, paired multi-seed statistics, CPU/CUDA hardware telemetry, Hydra composition, and zero-download notebook execution.
+- **Automated CI (`ubuntu-latest`, CPU):** **126 collected tests** (**124** run on CPU CI + **2** CUDA-only telemetry/VRAM leak guards) verifying `float64` MMS/GCI, static $O(3)$ / $SO(3)$ equivariance (`< 1e-11`), $C^\infty$ hard Lumley realizability, Wu-2019 orthogonality, 5-DoF split-conformal UQ, telemetry, and zero-download notebook execution.
 - **Local GPU Measurements (`NVIDIA RTX 3050`, CUDA):** The real McConkey et al. (2021/2024) DNS/LES and Ghia (1982) PINN tables below were measured locally on an RTX 3050 GPU because GitHub Actions CI runs CPU-only without Kaggle dataset credentials. See [Limitations & Threats to Validity](#limitations--threats-to-validity) below.
+
+<details>
+<summary><b>Full Automated CI Verification Scope (126 collected tests: 124 CPU + 2 CUDA)</b></summary>
+
+- **Automated CI (`ubuntu-latest`, CPU):** **126 collected tests** (**124** run on CPU CI + **2** CUDA-only telemetry/VRAM leak guards) verifying `float64` Kovasznay MMS (`< 1e-11`), static $O(3)$ equivariance ($\det Q = \pm 1$, Haar/Mezzadri sampling), $SO(3)$ invariance across all 47 Wu invariants (`< 1e-11`, functional Jacobian rank 11, 27/20 $O(3)$ reflection parity), Pope-10 pointwise rank 5, closed-form 3×3 symmetric eigensolver parity + `gradcheck` + degenerate 1C/2C/3C gradients, $C^\infty$ hard spectral Lumley realizability (`0%` violations at $\|b\|_F \sim 10^3$), degenerate invariant std sanitization, Wu-2019 optimal $\nu_t^*$ orthogonality (`< 1e-12`), conservative $g^{(1)} > 0$ implicit/explicit splitting, uniform-solver split invariance (`exact_variable_viscosity_curl_2d`, 39× error reduction), full stretched-mesh solver MMS (`n = 33, 65, 129`, ~7:1 `tanh` stretch, order `2.00`, Roache GCI `0.047%`), MPS CPU-`float64` fallback, 5-DoF split-conformal UQ calibration, paired multi-seed statistics, CPU/CUDA hardware telemetry, Hydra composition, and zero-download notebook execution.
+
+</details>
 
 ### Track 1 — 2D Laminar Lid-Driven Cavity PINN ($Re = 100$)
 
@@ -103,7 +132,7 @@ Two-stage optimization (**Adam + CosineAnnealingLR → L-BFGS `strong_wolfe`**) 
 Strict leave-$Re$-out generalization split over the real Kaggle DNS dataset (`ryleymcconkey/ml-turbulence-dataset`, 96×96 wall-stretched cross-section, 9,216 cells per case):
 - **Train:** $Re \in \{1100, 1500, 1800, 2600, 3500\}$ (`46,080` cells) · **Val:** $Re = 2900$ (`9,216` cells) · **Unseen Test:** $Re = 2000$ (`9,216` cells)
 
-| Model (Real McConkey DNS, Unseen $Re = 2000$) | Invariants &amp; Physics Regularization | Test Frob. RMSE | Reduction vs. Exact Boussinesq | $b_{22}-b_{33}$ $R^2$ | Post-Proj Unrealizable | UQ 95% Cov. (5-DoF) |
+| Model (Real McConkey DNS, Unseen $Re = 2000$) | Invariants & Physics Regularization | Test Frob. RMSE | Reduction vs. Exact Boussinesq | $b_{22}-b_{33}$ $R^2$ | Post-Proj Unrealizable | UQ 95% Cov. (5-DoF) |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
 | **Exact Linear Boussinesq** | $b = -C_\mu (k/\varepsilon) S$ ($C_\mu = 0.09$) | `0.6320` | — | `0.000` | `0.00%` | — |
 | **`LingTBNN` (2016)** (`ling2016_mcconkey_duct.yaml`) | Pope 5 inv (`ling2016`), 8×30 Tanh | `0.2581` | **59.2%** | `0.6255` | `0.00%` | — |
@@ -112,13 +141,13 @@ Strict leave-$Re$-out generalization split over the real Kaggle DNS dataset (`ry
 - **Real stretched-mesh *a posteriori* validation directly against Pinelli (2010) / McConkey (2021) DNS `u_ref` ($96\times 96$, 8.15:1 wall stretching, unseen $Re = 2000$):**
   - **Solver validation (DNS `b_ref` + DNS `k_ref`):** reproduces the real 3D DNS secondary velocity field `u_ref` to **`9.29%` rel-$L_2$** and **`r = 0.9986`** correlation (peak $|V_{\text{sec}}| = 0.0091$ vs `0.0098` DNS).
   - **Linear Boussinesq / $k$-$\omega$ SST:** `100.0%` rel-$L_2$ ($V = W = 0$, misses all 8 Prandtl corner vortices).
-  - **Bootstrapped `DeepEnsembleTBNN` (using RANS $k$):** recovers all 8 Prandtl corner vortices with **`r = 0.8456`** velocity correlation against real DNS `u_ref` and **`66.92%` rel-$L_2$** (peak `0.0142` vs `0.0098` DNS; the remaining gap directly reflects the 23% RANS-vs-DNS $k$ discrepancy and 2nd-derivative amplification of *a priori* $b_{ij}$ errors — motivating Phase 2 $R_k$ TKE correction and Phase 4 differentiable RANS training).
+  - **Bootstrapped `DeepEnsembleTBNN` (using RANS $k$):** recovers all 8 Prandtl corner vortices with **`r = 0.8456`** velocity correlation against real DNS `u_ref` and **`66.92%` rel-$L_2$** (peak `0.0142` vs `0.0098` DNS, ~45% peak overshoot, and residual core artifacts; the remaining gap directly reflects the 23% RANS-vs-DNS $k$ discrepancy and 2nd-derivative amplification of *a priori* $b_{ij}$ errors — motivating Phase 2 $R_k$ TKE correction and Phase 4 differentiable RANS training).
 
 #### B) Real Multi-Geometry **Leave-Geometry-Out** Benchmark (5 Seeds + 95% CI + Split-Conformal UQ) — Unseen Separated `periodic_hills`
 
 Strict cross-geometry generalization split (`configs/turbulence/suites/leave_geometry_out_mcconkey_hills.yaml`, **5 independent seeds** `[42, 123, 7, 2024, 99]`, *a priori* frozen $k$-$\omega$ SST inputs, inverse-geometry-frequency balancing across 4 distinct flow families, evaluated against **both** exact $C_\mu$ Boussinesq and the actual $k$-$\omega$ SST `nut_rans` field with 95% Student-$t$ confidence intervals and exact paired sign-flip permutation tests):
 - **Train (`470,220` cells):** `square_duct` + `parametric_bumps` + `converging_diverging_channel` + `curved_backward_facing_step`
-- **Val (`264,908` cells):** held-out cases from training families (also used for split-conformal calibration — zero test leakage) · **100% Unseen Test (`73,755` cells):** all 5 `periodic_hills` steepness cases ($\alpha = 0.5 \dots 1.5$, massive separation &amp; reattachment)
+- **Val (`264,908` cells):** held-out cases from training families (also used for split-conformal calibration — zero test leakage) · **100% Unseen Test (`73,755` cells):** all 5 `periodic_hills` steepness cases ($\alpha = 0.5 \dots 1.5$, massive separation & reattachment)
 
 | Model (Generation / Ablation) | Test Frob. RMSE ↓ (`mean ± std [95% CI]`) | Paired $p$ vs Gen 1a | vs. Exact Boussinesq | vs. Real SST `nut_rans` | $b^{\text{opt}}$ RMSE ↓ ($\nu_t^*$) | $b^{\perp}$ RMSE ↓ | UQ 68/95% Cov. (ECE) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -136,7 +165,8 @@ Strict cross-geometry generalization split (`configs/turbulence/suites/leave_geo
   3. **Bootstrapped Deep Ensemble + 5-DoF Split-Conformal UQ on OOD geometry:** `DeepEnsembleTBNN` matches the best mean accuracy (`0.1990 ± 0.0010 [±0.0012]`, paired $t = -31.61$ vs Gen 1a) with a **~6× narrower 95% CI** than single-model `LingTBNN` (`±0.0012` vs `±0.0069`) and the best $b^{\text{opt}}$ (`0.0566`) and $b^\perp$ (`0.1930`). Raw Gaussian intervals match 1-sigma coverage (`68.0%`) but exhibit heavy-tailed OOD undercoverage at 95% (`83.0%`, `ECE = 0.081`, error-uncertainty $r = 0.573 \pm 0.011$); fitting 5-DoF split-conformal calibration strictly on held-out `Val` improves unseen `periodic_hills` 95% coverage to **`96.8% ± 0.2%`** and reduces `ECE` by **4.2×** (`0.081` → **`0.019 ± 0.003`**).
   4. **Actual $k$-$\omega$ SST `nut_rans` vs $C_\mu$ Boussinesq:** Both linear baselines score nearly identically (`0.2756` vs `0.2770`), confirming that nonlinear anisotropy closures improve over the actual SST eddy-viscosity field by `+27.8% ± 0.3%` (`DeepEnsembleTBNN`).
 
-#### C) Zero-Download Synthetic Pipeline Verification &amp; Mathematical Properties
+<details>
+<summary><b>C) Zero-Download Synthetic Pipeline Verification &amp; Mathematical Properties</b></summary>
 
 > [!NOTE]
 > The built-in synthetic configs under `configs/turbulence/` (`*_synthetic.yaml`) evaluate on a controlled synthetic constitutive law (`generate_synthetic_square_duct_case`) strictly for **fast, zero-download pipeline verification** (training, realizability, UQ calibration, and 2D DST-I solver coupling). Because the synthetic target lies in the Pope tensor family and its fabricated velocity gradient `grad_u` is **not** a solution of the 2D RANS momentum PDE, synthetic runs verify code/constitutive recovery rather than physical turbulence modeling; use the real McConkey DNS/LES benchmarks above for scientific claims. With `exact_variable_viscosity_curl_2d` enabled in the uniform solver (`Re = 2000`, `48×48`), one-way secondary-flow verification reaches `9.57%` rel-$L_2$ (`res = 1.24e-5`, vs `100%` Boussinesq), while under-relaxed two-way coupling (`closure_relax = 0.25`) lowers the PDE residual 17× (to `5.33e-4`) and converges toward a different fixed point (`51.29%` vs the frozen 1-way reference) precisely because updating `grad_u` with the solver's $(V, W)$ departs from the inconsistent fabricated `grad_u_syn`. On the same run, 5-DoF split-conformal calibration (fitted strictly on `Val`) reduces synthetic UQ ECE by **20×** (`0.098` → `0.005`, coverage `81.6%/99.0%` → `68.2%/95.0%`).
@@ -145,6 +175,8 @@ Strict cross-geometry generalization split (`configs/turbulence/suites/leave_geo
   - The 10 Pope (1975) basis tensors span the 5D space of symmetric trace-free 3×3 tensors (pointwise rank 5); basis coefficients $g^{(n)}$ are regularized via `lambda_coeff_l2`.
   - The 47 Wu (2018) invariants form a minimal **polynomial integrity basis** with 11 functional degrees of freedom and exact $SO(3)$ invariance (27 even / 20 odd under improper reflections $O(3)\setminus SO(3)$ because $A_p, A_k$ are Levi-Civita pseudotensors).
   - The 2D duct secondary-flow solver uses Wu (2018) implicit/explicit coupling ($\nu_{\text{eff}} = \nu + \nu_t^{\text{eff}}$ implicit + only $b^{\perp}$ explicit, with exact $V=W=0$ for linear Boussinesq and two-way iterative closure re-evaluation on uniform grids; for stretched 3D meshes use [`cfd-openfoam-tbnn`](https://github.com/will-theodoro/cfd-openfoam-tbnn)).
+
+</details>
 
 <details>
 <summary><b>View Track 2 Visual Diagnostics (Real Stretched-Mesh DNS A Posteriori, 5-DoF Reliability Diagram &amp; Lumley Barycentric Map)</b></summary>
@@ -157,18 +189,18 @@ Strict cross-geometry generalization split (`configs/turbulence/suites/leave_geo
 </p>
 </details>
 
-### Limitations &amp; Threats to Validity
+### Limitations & Threats to Validity
 
 To keep scientific claims transparent and reproducible:
 1. **Reduced 2D vs Full 3D RANS Coupling:** The PyTorch *a posteriori* duct solver solves the 2D cross-sectional vorticity–streamfunction PDE with frozen streamwise momentum $U(y,z)$ and RANS $k(y,z)$; it does not solve coupled 3D $U, k, \varepsilon/\omega$ transport. On real McConkey `duct_Re2000`, the 23% RANS-vs-DNS $k$ discrepancy accounts for a large share of the remaining `66.9%` rel-$L_2$ gap against DNS `u_ref` (motivating Phase 2 $R_k$ TKE correction and full 3D OpenFOAM validation in `cfd-openfoam-tbnn`).
 2. **A Priori vs A Posteriori Coupling Gap:** All multi-geometry `periodic_hills` results are *a priori* evaluations on frozen $k$-$\omega$ SST inputs; lower *a priori* $b_{ij}$ RMSE does not automatically guarantee lower *a posteriori* velocity error once coupled into a full 3D RANS solver.
 3. **Out-of-Distribution UQ Shift:** Split-conformal calibration guarantees nominal coverage only under exchangeability (`Val` and `Test` from the same distribution). Under severe cross-geometry shift (`periodic_hills` unseen), conformal calibration on training-family `Val` reduces undercoverage but does not eliminate domain-shift miscalibration.
-4. **Hardware &amp; CI Scope:** GitHub Actions CI executes the 124 CPU-compatible tests (out of 126 collected; the 2 CUDA telemetry/VRAM guards run automatically on CUDA GPUs) on `ubuntu-latest` using zero-download fixtures and synthetic/MMS tests; real McConkey DNS/LES benchmarks require local Kaggle credentials (~850 MB CSVs) and were measured locally on CUDA (`float32` training, `float64` physics/solver checks). Cross-platform GPU differences (CUDA vs Apple MPS vs CPU) can shift single-seed PINN/TBNN runs by a few percent.
+4. **Hardware & CI Scope:** GitHub Actions CI executes the 124 CPU-compatible tests (out of 126 collected; the 2 CUDA telemetry/VRAM guards run automatically on CUDA GPUs) on `ubuntu-latest` using zero-download fixtures and synthetic/MMS tests; real McConkey DNS/LES benchmarks require local Kaggle credentials (~850 MB CSVs) and were measured locally on CUDA (`float32` training, `float64` physics/solver checks). Cross-platform GPU differences (CUDA vs Apple MPS vs CPU) can shift single-seed PINN/TBNN runs by a few percent.
 5. **Synthetic Constitutive Benchmarks:** Synthetic square-duct cases are strictly software/constitutive verification harnesses, not evidence of physical turbulence modeling generalization.
 
 ---
 
-## Scientific Guarantees &amp; Numerical Rigor
+## Scientific Guarantees & Numerical Rigor
 
 Every guarantee below is **implemented in `src/` and enforced by automated `pytest` suites** (no aspirational claims):
 
@@ -176,10 +208,10 @@ Every guarantee below is **implemented in `src/` and enforced by automated `pyte
 | :--- | :--- | :--- |
 | **Static $O(3)$ Equivariance** | Explicit distinction between **Galilean invariance** ($\mathbf{V}_0 = \text{const.}$), **static $O(3)$ equivariance** ($A^* = Q A Q^T$, $\det Q = \pm 1$), and **material objectivity** ($Q(t)$, where $R$ is non-objective without $\Omega^{\text{frame}}$). Tested with **Haar-measure (Mezzadri QR)** sampling. | `tests/physics/test_pope_basis.py`, `test_realizability.py`, `test_wu2018_and_uq.py` (`float64` `< 1e-11`, `float32` verified) |
 | **Historical Fidelity (*Baseline Exception*)** | `Gen 0` (`BoussinesqBaseline`) and `Gen 1` (`LingTBNN`) preserve original architecture (`8×30` `LeakyReLU`), invariant set (`pope5`), pure-MSE loss ($\lambda_{\text{real}}=0$), and default `realizability_mode="none"`, while enforcing strict numerical hygiene without exceptions. | `tests/physics/test_realizability.py`, `tests/integration/test_tbnn_pipeline.py` |
-| **Numerical Hygiene &amp; Degenerate Invariants** | Explicit incompressible trace removal in $S$ (`enforce_traceless_s=True`), Frobenius-norm `max_norm` scaling only (elementwise clipping prohibited), and `sanitize_standardize_std` (`std <= 1e-6 -> 1.0`) preventing $10^6\times$ roundoff amplification on vanishing invariants ($\lambda_3=\lambda_4=0$) across training, coupled closures, and OpenFOAM/TorchScript/JSON export. | `tests/models/test_dataset.py`, `tests/integration/test_kaggle_and_openfoam.py`, `tests/physics/test_pope_basis.py` |
+| **Numerical Hygiene & Degenerate Invariants** | Explicit incompressible trace removal in $S$ (`enforce_traceless_s=True`), Frobenius-norm `max_norm` scaling only (elementwise clipping prohibited), and `sanitize_standardize_std` (`std <= 1e-6 -> 1.0`) preventing $10^6\times$ roundoff amplification on vanishing invariants ($\lambda_3=\lambda_4=0$) across training, coupled closures, and OpenFOAM/TorchScript/JSON export. | `tests/models/test_dataset.py`, `tests/integration/test_kaggle_and_openfoam.py`, `tests/physics/test_pope_basis.py` |
 | **Well-Posed Pope Basis Diagnostics** | Avoids interpreting non-identifiable raw scalar coefficients $g^{(n)}$ across heterogeneous polynomial degrees ($1\dots 5$); evaluates weighted tensor contributions $\mathrm{RMS}(\|g^{(n)} T^{(n)}\|_F)$ and effective basis rank via SVD. | `tests/physics/test_pope_basis.py`, `notebooks/03_ling2016_tbnn_classic_square_duct.ipynb` |
-| **Lumley Realizability &amp; $C^\infty$ Regularity** | Reports **raw** vs. **post-projection** (`project_realizable`, $C^0$ at 1C/2C boundaries) violation rates separately, and provides `soft_lumley_realizable_map` (`realizability_mode="hard_spectral"`) for $C^\infty$ $O(3)$-equivariant hard realizability by construction (`0%` violations at $\|b\|_F \sim 10^3$, `gradcheck`-verified at 1C/2C/3C states). | `tests/physics/test_realizability.py` (`float32` + `float64`, `gradcheck`) |
-| **Anti-Leakage &amp; *A Posteriori* Coupling Labels** | Strictly physical splits (**leave-Re-out** / **leave-geometry-out**), train-only standardization statistics, and explicit canonical coupling labels (`frozen-RANS`, `semi-coupled`, `full-coupled-RANS`) on all *a posteriori* evaluations. | `tests/integration/test_audit_fixes.py`, `tests/solvers/test_aposteriori_solver.py` |
+| **Lumley Realizability & $C^\infty$ Regularity** | Reports **raw** vs. **post-projection** (`project_realizable`, $C^0$ at 1C/2C boundaries) violation rates separately, and provides `soft_lumley_realizable_map` (`realizability_mode="hard_spectral"`) for $C^\infty$ $O(3)$-equivariant hard realizability by construction (`0%` violations at $\|b\|_F \sim 10^3$, `gradcheck`-verified at 1C/2C/3C states). | `tests/physics/test_realizability.py` (`float32` + `float64`, `gradcheck`) |
+| **Anti-Leakage & *A Posteriori* Coupling Labels** | Strictly physical splits (**leave-Re-out** / **leave-geometry-out**), train-only standardization statistics, and explicit canonical coupling labels (`frozen-RANS`, `semi-coupled`, `full-coupled-RANS`) on all *a posteriori* evaluations. | `tests/integration/test_audit_fixes.py`, `tests/solvers/test_aposteriori_solver.py` |
 
 ### Documentation for Scientific Use
 
@@ -190,9 +222,14 @@ Every guarantee below is **implemented in `src/` and enforced by automated `pyte
 
 ---
 
-## Hardware Telemetry &amp; Memory Profile
+## Hardware Telemetry & Memory Profile
 
-Both TBNN (`src/pipelines/tbnn_runner.py`) and PINN (`src/pipelines/pinn_runner.py`) runners automatically emit `hardware_telemetry.json` via [`src/utils/telemetry.py`](src/utils/telemetry.py) (stdlib `time`/`tracemalloc`/`ctypes` + `torch.cuda`, optional `psutil`, zero extra mandatory dependencies and zero per-batch CUDA syncs). For test-level profiling and leak checks, pass `--telemetry` to `pytest`:
+Both TBNN (`src/pipelines/tbnn_runner.py`) and PINN (`src/pipelines/pinn_runner.py`) runners automatically emit `hardware_telemetry.json` via [`src/utils/telemetry.py`](src/utils/telemetry.py) (stdlib `time`/`tracemalloc`/`ctypes` + `torch.cuda`, optional `psutil`, zero extra mandatory dependencies and zero per-batch CUDA syncs). *(See [`docs/REPRODUCIBILITY.md`](docs/REPRODUCIBILITY.md#hardware-telemetry--memory-profiling) for the complete `hardware_telemetry.json` schema and regression triage guide.)*
+
+<details>
+<summary><b>View Local RTX 3050 Hardware Telemetry Command &amp; Memory Profile Table</b></summary>
+
+For test-level profiling and leak checks, pass `--telemetry` to `pytest`:
 
 ```bash
 uv run pytest -v --telemetry tests/integration/test_tbnn_pipeline.py
@@ -206,14 +243,18 @@ Measured locally on **NVIDIA GeForce RTX 3050 6GB Laptop GPU** (CUDA `13.2`, Pyt
 | **`ResidualTBNN` (Pope-5, 20×20 duct, 12 epochs, CPU stability guard)** | `cpu` / `float32` | `0.98 s` | `0.57 MiB` | `0.00 MiB` | `0.00 MiB` | `cpu_rss_monotonic_growth = false` (`RSS Δ = -12.01 MiB`) |
 | **`CFDNet` Modified MLP PINN (`cavity_re100_primitive`, 13.3k params, 50 Adam epochs, 2nd-order autograd)** | `cuda` / `float32` | `17.36 s` (`346.3 ms/ep`) | `67.92 MiB` | **`475.40 MiB`** | **`488.00 MiB`** | `rss_slope = 0.0029 MiB/ep` (`monotonic_growth = false`) |
 
-*(See [`docs/REPRODUCIBILITY.md`](docs/REPRODUCIBILITY.md#hardware-telemetry--memory-profiling) for the complete `hardware_telemetry.json` schema and regression triage guide.)*
+</details>
 
 ---
 
 ## Real Kaggle Data & OpenFOAM Integration
 
-### 1. Cross-Platform Kaggle CLI & Downloader (McConkey et al., 2021)
-Datasets are never committed to Git. Configure Kaggle CLI 2.x (`~/.kaggle/access_token` or `KAGGLE_API_TOKEN`) or legacy `kaggle.json`, then fetch only the required tabular CSVs (~850 MB):
+Datasets are never committed to Git, and this repository ships a **pure-Python cross-platform OpenFOAM ASCII bridge** ([`src/io/openfoam.py`](src/io/openfoam.py), zero local OpenFOAM compilation required, plus automatic ParaView `.vtk` export on every PINN run). Heavy native toolchains (`wmake`/C++ and Rust `PyO3`/`maturin`) live in the companion repositories listed in [The Ecosystem](#the-ecosystem), sharing the `tbnn_openfoam.pt` and `tbnn_weights.json` (ABI v1.1) contracts.
+
+<details>
+<summary><b>1. Cross-Platform Kaggle CLI &amp; Downloader (McConkey et al., 2021)</b></summary>
+
+Configure Kaggle CLI 2.x (`~/.kaggle/access_token` or `KAGGLE_API_TOKEN`) or legacy `kaggle.json`, then fetch only the required tabular CSVs (~850 MB):
 
 ```bash
 # Direct Kaggle CLI (recommended):
@@ -229,8 +270,10 @@ uv run python run.py --method tbnn --config configs/turbulence/gen2_wu2018_2019_
 uv run python scripts/run_benchmark_suite.py --suite configs/turbulence/suites/leave_re_out_mcconkey_duct.yaml
 ```
 
-### 2. OpenFOAM ASCII Field I/O, Direct Case Inference & Native Export
-This repository provides the **pure-Python cross-platform OpenFOAM bridge** (zero local OpenFOAM compilation required):
+</details>
+
+<details>
+<summary><b>2. OpenFOAM ASCII Field I/O, Direct Case Inference &amp; Native Export</b></summary>
 
 ```bash
 # Run a priori TBNN inference directly on an OpenFOAM ASCII time directory (writes b_tbnn, R_tbnn, nut_tbnn)
@@ -242,19 +285,18 @@ uv run python scripts/openfoam/export_tbnn_openfoam.py --checkpoint outputs/runs
 
 - Native OpenFOAM ASCII reader/writer (`volScalarField`, `volVectorField`, `volTensorField`, `volSymmTensorField`) with explicit `fvc::grad(U)` transpose handling lives in [`src/io/openfoam.py`](src/io/openfoam.py).
 - ParaView `.vtk` export is generated automatically on every PINN run.
+- Companion native repositories sharing `tbnn_openfoam.pt` and `tbnn_weights.json` (ABI v1.1): **[`cfd-openfoam-tbnn`](https://github.com/will-theodoro/cfd-openfoam-tbnn)** (OpenFOAM-11 C++17 `RASModel` & `tbnnFoam` with opt-in `USE_RUST_KERNELS` and `USE_LIBTORCH`) and **[`cfd-kernels-rs`](https://github.com/will-theodoro/cfd-kernels-rs)** (Rust `PyO3`/`maturin` + C-ABI v1.1 for fast OpenFOAM field I/O, `float64` tensor algebra, and zero-LibTorch TBNN + UQ inference).
 
-### 3. Companion Native Ecosystem Repositories
-Heavy native toolchains (OpenFOAM `wmake`/C++ and Rust `PyO3`/`maturin`) are intentionally decoupled into dedicated companion repositories sharing the `tbnn_openfoam.pt` and `tbnn_weights.json` (ABI v1.1) contracts:
-- **[`cfd-openfoam-tbnn`](https://github.com/will-theodoro/cfd-openfoam-tbnn)** — OpenFOAM-11 C++17 `RASModel` and `tbnnFoam` solvers for coupled 3D *a posteriori* RANS validation (with opt-in `USE_RUST_KERNELS` and `USE_LIBTORCH` backends).
-- **[`cfd-kernels-rs`](https://github.com/will-theodoro/cfd-kernels-rs)** — High-performance Rust (`PyO3`/`maturin` + C-ABI v1.1) kernels for fast OpenFOAM field I/O, `float64` tensor algebra, and zero-LibTorch TBNN + UQ inference.
+</details>
 
 ---
 
 ## Extensible & Reproducible Architecture
 
-To make every milestone from **Ling et al. (2016) through 2026** independently traceable and reproducible for external researchers, configurations and models are organized **chronologically by turbulence-closure generation** (`gen0` → `gen5`) while sharing a single verified physics core, evaluation harness, and cross-generation suite runner ([`configs/turbulence/README.md`](configs/turbulence/README.md), [`src/README.md`](src/README.md), [`scripts/README.md`](scripts/README.md), [`tests/README.md`](tests/README.md)).
+To make every milestone from **Ling et al. (2016) through 2026** independently traceable and reproducible for external researchers, configurations and models are organized **chronologically by turbulence-closure generation** (`gen0` → `gen5`) while sharing a single verified physics core, evaluation harness, and cross-generation suite runner ([`configs/turbulence/README.md`](configs/turbulence/README.md), [`src/README.md`](src/README.md), [`scripts/README.md`](scripts/README.md), [`tests/README.md`](tests/README.md)). New closures and CFD solvers plug cleanly into [`src/core/registry.py`](src/core/registry.py) via `@MODEL_REGISTRY.register(...)` and `@METHOD_REGISTRY.register(...)`.
 
-New closures and CFD solvers plug cleanly into [`src/core/registry.py`](src/core/registry.py) via `@MODEL_REGISTRY.register(...)` and `@METHOD_REGISTRY.register(...)`:
+<details>
+<summary><b>Browse Repository Directory Tree</b></summary>
 
 ```text
 cfd-torch-labs/
@@ -286,6 +328,18 @@ cfd-torch-labs/
 ├── docs/                                     # Reproducibility guide & EN/PT-BR Markdown sources (static KaTeX site & figures on gh-pages)
 └── run.py                                    # Unified CLI (`--list-methods`, `--method pinn|tbnn`)
 ```
+
+</details>
+
+---
+
+## Feedback & Open Technical Questions
+
+CFD/OpenFOAM engineers and SciML researchers are welcome to open a [**GitHub Discussion**](https://github.com/will-theodoro/cfd-torch-labs/discussions) or [**Issue**](https://github.com/will-theodoro/cfd-torch-labs/issues) with critiques, solver experience, or benchmarks on three concrete open fronts:
+
+1. **Stabilizing $\nabla \cdot b_{ij}$ in 3D separated flows in OpenFOAM-11:** best practices for implicit/explicit $\nu_t^*$ splitting, under-relaxation, and discretization when coupling nonlinear closures into `simpleFoam` / `tbnnNonlinearKE`.
+2. **TKE transport correction ($R_k$) & SpaRTA closures:** overcoming the ~40% error ceiling from the $k_{\text{RANS}}$ vs. $k_{\text{DNS}}$ discrepancy via $k$-corrective frozen-RANS transport residuals ($R_k$) and sparse symbolic discovery.
+3. **Zero-LibTorch JSON / C-ABI bridge critiques:** reviewing our `tbnn_weights.json` (ABI v1.1) + Rust C-ABI interface between PyTorch and OpenFOAM C++17 for numerical parity, memory layout, and non-local/graph extensibility.
 
 ---
 
