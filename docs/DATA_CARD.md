@@ -21,7 +21,7 @@
 - **Dataset Name:** Curated Dataset for Data-Driven Turbulence Modelling (`ryleymcconkey/ml-turbulence-dataset`, Kaggle) `[code]` (`scripts/data/prepare_mcconkey_all.py:4`).
 - **Primary Literature Citations (`[literature]`):**
   - R. McConkey, E. Yee, and F.-S. Lien (2021), *"A curated dataset for data-driven turbulence modelling"*, *Scientific Data*, 8, 255, doi:`10.1038/s41597-021-01034-2`.
-  - R. McConkey, E. Yee, and F.-S. Lien (2024), *"Deep structured neural networks for turbulence closure modeling"* / curated Kaggle extension adding `flat_plate` cases (`arXiv:2406.11603`, cited in `scripts/data/prepare_mcconkey_all.py:64-65` `[code]`).
+  - R. McConkey, N. Kalia, E. Yee, and F.-S. Lien (2024), *"Realizability-informed machine learning for turbulence anisotropy mappings"* (`arXiv:2406.11603`, curated Kaggle extension adding `flat_plate` cases, cited in `scripts/data/prepare_mcconkey_all.py:64-65` `[code]`).
   - Square-duct DNS reference origin: A. Pinelli, M. Uhlmann, A. Sekimoto, and G. Kawahara (2010), *J. Fluid Mech.* 644, 107–122, doi:`10.1017/S0022112009992242` `[literature]`.
 - **License & Legal Distinction:**
   - **Dataset (`REF.csv`, `komegasst.csv`):** **CC BY 4.0** (`scripts/data/prepare_mcconkey_all.py:4` `[code]`). Data files are never committed to this Git repository.

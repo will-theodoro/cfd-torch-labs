@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import re
 from pathlib import Path
 
@@ -12,6 +13,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 README_PATH = REPO_ROOT / "README.md"
 PROTOCOL_PATH = REPO_ROOT / "docs" / "PROTOCOL.md"
 DATA_CARD_PATH = REPO_ROOT / "docs" / "DATA_CARD.md"
+MODEL_CARDS_PATH = REPO_ROOT / "docs" / "MODEL_CARDS.md"
 REPRODUCIBILITY_PATH = REPO_ROOT / "docs" / "REPRODUCIBILITY.md"
 
 EXPLORATORY_SEEDS = {42, 123, 7, 2024, 99}
@@ -69,8 +71,8 @@ def test_all_registered_models_documented_in_reproducibility() -> None:
 
 @pytest.mark.parametrize(
     "doc_path",
-    [PROTOCOL_PATH, DATA_CARD_PATH],
-    ids=["PROTOCOL.md", "DATA_CARD.md"],
+    [PROTOCOL_PATH, DATA_CARD_PATH, MODEL_CARDS_PATH],
+    ids=["PROTOCOL.md", "DATA_CARD.md", "MODEL_CARDS.md"],
 )
 def test_referenced_repo_paths_exist(doc_path: Path) -> None:
     """Every concrete configs/, src/, or scripts/ path cited in scientific cards must exist."""
@@ -129,9 +131,91 @@ def test_protocol_confirmatory_seeds_power_and_disjointness() -> None:
     )
 
 
+def test_all_registered_models_have_complete_model_cards() -> None:
+    """Every production model in MODEL_REGISTRY must have a complete card in docs/MODEL_CARDS.md."""
+    import src.models.pinn  # noqa: F401
+    import src.models.turbulence  # noqa: F401
+    from src.core.registry import MODEL_REGISTRY
+
+    text = MODEL_CARDS_PATH.read_text(encoding="utf-8")
+    assert "Ethical" in text, "docs/MODEL_CARDS.md must include ethical/safety considerations."
+
+    production_models = [
+        name
+        for name in MODEL_REGISTRY.list()
+        if not name.startswith(("test_", "_test_", "dummy_", "custom_test_"))
+    ]
+    assert production_models, "MODEL_REGISTRY returned no production models."
+
+    required_fields = (
+        "Intended Use",
+        "Out-of-Scope Uses",
+        "Model-Specific Limitations",
+        "Verification Gates",
+        "Reproduction Command",
+    )
+    for model_name in production_models:
+        pattern = rf"^##\s+Model Card:\s+`{re.escape(model_name)}`(.*?)(?=^##\s+|\Z)"
+        match = re.search(pattern, text, flags=re.MULTILINE | re.DOTALL)
+        assert match is not None, (
+            f"Registered model '{model_name}' is missing a '## Model Card: `{model_name}`' "
+            f"section in docs/MODEL_CARDS.md."
+        )
+        section = match.group(1)
+        missing_fields = [f for f in required_fields if f not in section]
+        assert not missing_fields, (
+            f"Model card for '{model_name}' in docs/MODEL_CARDS.md is missing required "
+            f"fields: {missing_fields}"
+        )
+
+
+def test_protocol_artifact_sha256_digests_match_disk() -> None:
+    """Every frozen artifact SHA-256 listed in docs/PROTOCOL.md must match the current file."""
+    text = PROTOCOL_PATH.read_text(encoding="utf-8")
+    checksum_block = re.search(
+        r"Frozen Artifact Checksums.*?\n((?:\s*-\s+`[^`]+`:\s+`[0-9a-f]{64}`.*\n)+)",
+        text,
+        flags=re.DOTALL,
+    )
+    assert checksum_block is not None, (
+        "docs/PROTOCOL.md is missing the 'Frozen Artifact Checksums' list."
+    )
+    entries = re.findall(r"^\s*-\s+`([^`]+)`:\s+`([0-9a-f]{64})`", checksum_block.group(1), flags=re.MULTILINE)
+    assert entries, "No SHA-256 entries parsed from docs/PROTOCOL.md."
+
+    for rel_path, expected_sha in entries:
+        target = REPO_ROOT / rel_path
+        assert target.exists(), f"Frozen protocol artifact does not exist: {rel_path}"
+        actual_sha = hashlib.sha256(target.read_bytes()).hexdigest()
+        assert actual_sha == expected_sha, (
+            f"SHA-256 mismatch for frozen protocol artifact '{rel_path}': "
+            f"docs/PROTOCOL.md records {expected_sha}, disk has {actual_sha}."
+        )
+
+
 def test_readme_links_protocol_and_data_card() -> None:
-    """README.md must link both docs/PROTOCOL.md and docs/DATA_CARD.md."""
+    """README.md must link docs/PROTOCOL.md, docs/DATA_CARD.md, and docs/MODEL_CARDS.md."""
     readme_text = README_PATH.read_text(encoding="utf-8")
 
     assert "docs/PROTOCOL.md" in readme_text, "README.md does not link docs/PROTOCOL.md."
     assert "docs/DATA_CARD.md" in readme_text, "README.md does not link docs/DATA_CARD.md."
+    assert "docs/MODEL_CARDS.md" in readme_text, "README.md does not link docs/MODEL_CARDS.md."
+
+
+@pytest.mark.parametrize(
+    "doc_path",
+    [README_PATH, REPRODUCIBILITY_PATH],
+    ids=["README.md", "REPRODUCIBILITY.md"],
+)
+def test_no_hardcoded_total_test_counts_in_docs(doc_path: Path) -> None:
+    """Avoid brittle hand-written total pytest counts in top-level documentation."""
+    text = doc_path.read_text(encoding="utf-8")
+    stale_matches = re.findall(
+        r"\b\d+\s+(?:collected\s+tests|tests\s*\(\d+\s+CPU|CPU-compatible\s+tests|passed,\s+\d+\s+skipped)\b",
+        text,
+        flags=re.IGNORECASE,
+    )
+    assert not stale_matches, (
+        f"{doc_path.name} contains hardcoded total test counts that drift as tests are added: "
+        f"{stale_matches}"
+    )
