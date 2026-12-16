@@ -10,6 +10,7 @@ identical physical splits and emits a unified provenance-tracked comparison bund
 from __future__ import annotations
 
 import csv
+import gc
 import hashlib
 import itertools
 import json
@@ -418,119 +419,138 @@ def run_benchmark_suite(
     )
     multi_seed = len(seed_schedule) > 1
     rows: list[dict[str, Any]] = []
+    # Reuse loaded .npz splits & prepared Pope/Wu feature tensors across seeds and arms
+    # (prevents redundant CPU feature extraction and ~800 MiB RAM churn per seed)
+    split_cache: dict[str, Any] = {}
 
-    for idx, entry in enumerate(suite.entries, start=1):
-        cfg_path = Path(entry.config)
-        for run_seed in seed_schedule:
-            cfg = load_tbnn_config(cfg_path, overrides=list(entry.overrides) or None)
-            if run_seed is not None:
-                cfg.seed = run_seed
-            if effective_epochs is not None:
-                cfg.training.epochs = int(effective_epochs)
-                cfg.training.log_every = min(cfg.training.log_every, max(cfg.training.epochs, 1))
-            if disable_aposteriori:
-                cfg.training.run_aposteriori_solver = False
-            resolved_sha = _sha256_resolved_dict(tbnn_config_to_dict(cfg))
+    try:
+        for idx, entry in enumerate(suite.entries, start=1):
+            cfg_path = Path(entry.config)
+            for run_seed in seed_schedule:
+                cfg = load_tbnn_config(cfg_path, overrides=list(entry.overrides) or None)
+                if run_seed is not None:
+                    cfg.seed = run_seed
+                if effective_epochs is not None:
+                    cfg.training.epochs = int(effective_epochs)
+                    cfg.training.log_every = min(
+                        cfg.training.log_every, max(cfg.training.epochs, 1)
+                    )
+                if disable_aposteriori:
+                    cfg.training.run_aposteriori_solver = False
+                resolved_sha = _sha256_resolved_dict(tbnn_config_to_dict(cfg))
 
-            suffix = f"_seed{cfg.seed}" if multi_seed else ""
-            entry_dir = suite_dir / f"{idx:02d}_{entry.generation}_{cfg.model.name}{suffix}"
-            t0 = time.perf_counter()
-            train_tbnn(cfg, device_str=device_str, run_dir=entry_dir, skip_eval=False)
-            elapsed = time.perf_counter() - t0
+                suffix = f"_seed{cfg.seed}" if multi_seed else ""
+                entry_dir = suite_dir / f"{idx:02d}_{entry.generation}_{cfg.model.name}{suffix}"
+                t0 = time.perf_counter()
+                train_tbnn(
+                    cfg,
+                    device_str=device_str,
+                    run_dir=entry_dir,
+                    skip_eval=False,
+                    split_cache=split_cache,
+                )
+                elapsed = time.perf_counter() - t0
 
-            metrics = json.loads((entry_dir / "metrics.json").read_text(encoding="utf-8"))
-            overall = metrics["overall_test"]
-            bous = overall.get("boussinesq_baseline", {})
-            sst = overall.get("rans_sst_baseline")
-            uq = overall.get("uq_calibration")
-            cond = overall.get("wu2019_conditioning", {})
+                metrics = json.loads((entry_dir / "metrics.json").read_text(encoding="utf-8"))
+                overall = metrics["overall_test"]
+                bous = overall.get("boussinesq_baseline", {})
+                sst = overall.get("rans_sst_baseline")
+                uq = overall.get("uq_calibration")
+                cond = overall.get("wu2019_conditioning", {})
 
-            rows.append(
-                {
-                    "label": entry.label,
-                    "generation": entry.generation,
-                    "config_path": str(cfg_path),
-                    "overrides": list(entry.overrides),
-                    "config_sha256": resolved_sha,
-                    "model": metrics["model"],
-                    "invariant_set": metrics["invariant_set"],
-                    "scaling": metrics["scaling"],
-                    "seed": cfg.seed,
-                    "epochs": cfg.training.epochs,
-                    "rmse_frobenius": float(overall["rmse_frobenius"]),
-                    "boussinesq_rmse_frobenius": float(bous.get("rmse_frobenius", float("nan"))),
-                    "rmse_reduction_vs_boussinesq_pct": float(
-                        bous.get("tbnn_frob_rmse_reduction_pct", 0.0)
-                    ),
-                    "rans_sst_rmse_frobenius": (
-                        float(sst["rmse_frobenius"]) if sst is not None else None
-                    ),
-                    "rmse_reduction_vs_sst_pct": (
-                        float(sst["tbnn_frob_rmse_reduction_pct"]) if sst is not None else None
-                    ),
-                    "r2_b22_minus_b33": float(overall["normal_diff_b22_minus_b33"]["r2"]),
-                    "b_opt_lin_rmse": (
-                        float(cond["b_opt_lin_rmse"]) if "b_opt_lin_rmse" in cond else None
-                    ),
-                    "b_perp_rmse": float(cond["b_perp_rmse"]) if "b_perp_rmse" in cond else None,
-                    "pred_explicit_anisotropy_ratio": (
-                        float(cond["pred_explicit_anisotropy_ratio"])
-                        if "pred_explicit_anisotropy_ratio" in cond
-                        else None
-                    ),
-                    "final_unrealizable_rate": float(overall["realizability_violation_rate"]),
-                    "raw_unrealizable_rate": float(
-                        overall.get("raw_realizability_violation_rate", 0.0)
-                    ),
-                    "uq_coverage_68": float(uq["coverage_68pct"]) if uq is not None else None,
-                    "uq_coverage_95": float(uq["coverage_95pct"]) if uq is not None else None,
-                    "uq_calibration_ece": (
-                        float(uq["calibration_ece"]) if uq is not None else None
-                    ),
-                    "uq_conformal_coverage_95": (
-                        float(uq["conformal_uq"]["coverage_95pct"])
-                        if (uq is not None and "conformal_uq" in uq)
-                        else None
-                    ),
-                    "uq_conformal_coverage_unweighted": (
-                        float(uq["conformal_uq"]["conformal_coverage_unweighted"])
-                        if (
-                            uq is not None
-                            and "conformal_uq" in uq
-                            and "conformal_coverage_unweighted" in uq["conformal_uq"]
-                        )
-                        else None
-                    ),
-                    "uq_conformal_coverage_weighted": (
-                        float(uq["conformal_uq"]["conformal_coverage_weighted"])
-                        if (
-                            uq is not None
-                            and "conformal_uq" in uq
-                            and "conformal_coverage_weighted" in uq["conformal_uq"]
-                        )
-                        else None
-                    ),
-                    "uq_conformal_mpiw": (
-                        float(uq["conformal_uq"]["conformal_mpiw"])
-                        if (
-                            uq is not None
-                            and "conformal_uq" in uq
-                            and "conformal_mpiw" in uq["conformal_uq"]
-                        )
-                        else None
-                    ),
-                    "uq_conformal_ece": (
-                        float(uq["conformal_uq"]["calibration_ece"])
-                        if (uq is not None and "conformal_uq" in uq)
-                        else None
-                    ),
-                    "uq_error_corr": (
-                        float(uq["error_uncertainty_corr"]) if uq is not None else None
-                    ),
-                    "elapsed_seconds": float(elapsed),
-                    "run_dir": str(entry_dir),
-                }
-            )
+                rows.append(
+                    {
+                        "label": entry.label,
+                        "generation": entry.generation,
+                        "config_path": str(cfg_path),
+                        "overrides": list(entry.overrides),
+                        "config_sha256": resolved_sha,
+                        "model": metrics["model"],
+                        "invariant_set": metrics["invariant_set"],
+                        "scaling": metrics["scaling"],
+                        "seed": cfg.seed,
+                        "epochs": cfg.training.epochs,
+                        "rmse_frobenius": float(overall["rmse_frobenius"]),
+                        "boussinesq_rmse_frobenius": float(
+                            bous.get("rmse_frobenius", float("nan"))
+                        ),
+                        "rmse_reduction_vs_boussinesq_pct": float(
+                            bous.get("tbnn_frob_rmse_reduction_pct", 0.0)
+                        ),
+                        "rans_sst_rmse_frobenius": (
+                            float(sst["rmse_frobenius"]) if sst is not None else None
+                        ),
+                        "rmse_reduction_vs_sst_pct": (
+                            float(sst["tbnn_frob_rmse_reduction_pct"]) if sst is not None else None
+                        ),
+                        "r2_b22_minus_b33": float(overall["normal_diff_b22_minus_b33"]["r2"]),
+                        "b_opt_lin_rmse": (
+                            float(cond["b_opt_lin_rmse"]) if "b_opt_lin_rmse" in cond else None
+                        ),
+                        "b_perp_rmse": (
+                            float(cond["b_perp_rmse"]) if "b_perp_rmse" in cond else None
+                        ),
+                        "pred_explicit_anisotropy_ratio": (
+                            float(cond["pred_explicit_anisotropy_ratio"])
+                            if "pred_explicit_anisotropy_ratio" in cond
+                            else None
+                        ),
+                        "final_unrealizable_rate": float(overall["realizability_violation_rate"]),
+                        "raw_unrealizable_rate": float(
+                            overall.get("raw_realizability_violation_rate", 0.0)
+                        ),
+                        "uq_coverage_68": float(uq["coverage_68pct"]) if uq is not None else None,
+                        "uq_coverage_95": float(uq["coverage_95pct"]) if uq is not None else None,
+                        "uq_calibration_ece": (
+                            float(uq["calibration_ece"]) if uq is not None else None
+                        ),
+                        "uq_conformal_coverage_95": (
+                            float(uq["conformal_uq"]["coverage_95pct"])
+                            if (uq is not None and "conformal_uq" in uq)
+                            else None
+                        ),
+                        "uq_conformal_coverage_unweighted": (
+                            float(uq["conformal_uq"]["conformal_coverage_unweighted"])
+                            if (
+                                uq is not None
+                                and "conformal_uq" in uq
+                                and "conformal_coverage_unweighted" in uq["conformal_uq"]
+                            )
+                            else None
+                        ),
+                        "uq_conformal_coverage_weighted": (
+                            float(uq["conformal_uq"]["conformal_coverage_weighted"])
+                            if (
+                                uq is not None
+                                and "conformal_uq" in uq
+                                and "conformal_coverage_weighted" in uq["conformal_uq"]
+                            )
+                            else None
+                        ),
+                        "uq_conformal_mpiw": (
+                            float(uq["conformal_uq"]["conformal_mpiw"])
+                            if (
+                                uq is not None
+                                and "conformal_uq" in uq
+                                and "conformal_mpiw" in uq["conformal_uq"]
+                            )
+                            else None
+                        ),
+                        "uq_conformal_ece": (
+                            float(uq["conformal_uq"]["calibration_ece"])
+                            if (uq is not None and "conformal_uq" in uq)
+                            else None
+                        ),
+                        "uq_error_corr": (
+                            float(uq["error_uncertainty_corr"]) if uq is not None else None
+                        ),
+                        "elapsed_seconds": float(elapsed),
+                        "run_dir": str(entry_dir),
+                    }
+                )
+    finally:
+        split_cache.clear()
+        gc.collect()
 
     aggregated = _aggregate_multiseed_rows(rows) if multi_seed else None
     provenance = collect_environment_metadata(seed=seed_schedule[0] or 0, device=device)

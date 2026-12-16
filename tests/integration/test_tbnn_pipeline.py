@@ -232,12 +232,16 @@ def test_tbnn_cuda_vram_budget(tmp_path: Path, cuda_vram_guard) -> None:
     )
 
     cuda_vram_guard.reset_peak()
-    train_tbnn(cfg, device_str="cuda", run_dir=tmp_path / "run_1", skip_eval=False)
+    run_1_dir, _ = train_tbnn(cfg, device_str="cuda", run_dir=tmp_path / "run_1", skip_eval=False)
     r1 = cuda_vram_guard.snapshot("round_1")
+    meta_1 = json.loads((run_1_dir / "metadata.json").read_text(encoding="utf-8"))
+    assert meta_1["cuda_graph"] is True
 
     cuda_vram_guard.reset_peak()
-    train_tbnn(cfg, device_str="cuda", run_dir=tmp_path / "run_2", skip_eval=False)
+    run_2_dir, _ = train_tbnn(cfg, device_str="cuda", run_dir=tmp_path / "run_2", skip_eval=False)
     r2 = cuda_vram_guard.snapshot("round_2")
+    meta_2 = json.loads((run_2_dir / "metadata.json").read_text(encoding="utf-8"))
+    assert meta_2["cuda_graph"] is True
 
     print("\n" + cuda_vram_guard.format_summary("test_tbnn_cuda_vram_budget"))
 
@@ -320,3 +324,50 @@ def test_tbnn_cpu_memory_stability_multi_epoch(tmp_path: Path) -> None:
         assert tel["rss_slope_mb_per_epoch"] < 2.0, (
             f"Anomalous CPU RSS slope: {tel['rss_slope_mb_per_epoch']:.3f} MiB/epoch"
         )
+
+
+def test_tbnn_split_cache_reuses_features_with_exact_parity(tmp_path: Path) -> None:
+    """Verify split_cache reuses prepared features across runs with bit-identical results."""
+    cfg = tbnn_config_from_dict(
+        {
+            "experiment_name": "split_cache_parity",
+            "seed": 17,
+            "deterministic": True,
+            "dataset": {
+                "source": "synthetic_duct",
+                "train_reynolds": [1800.0, 2600.0],
+                "val_reynolds": [2200.0],
+                "test_reynolds": [2000.0],
+                "synthetic_grid_size": 16,
+            },
+            "features": {
+                "scaling": "wu2018",
+                "invariant_set": "pope5",
+                "invariant_norm": "rational",
+            },
+            "model": {
+                "name": "ling_tbnn",
+                "hidden_dim": 16,
+                "num_layers": 2,
+            },
+            "training": {
+                "epochs": 4,
+                "batch_size": 128,
+                "lr": 1e-3,
+                "log_every": 4,
+                "run_aposteriori_solver": False,
+            },
+        }
+    )
+
+    cache: dict[str, object] = {}
+    _, m1 = train_tbnn(cfg, device_str="cpu", run_dir=tmp_path / "c1", split_cache=cache)
+    assert "cases" in cache and "features" in cache
+    cached_train_ds = cache["features"][0]  # type: ignore[index]
+
+    _, m2 = train_tbnn(cfg, device_str="cpu", run_dir=tmp_path / "c2", split_cache=cache)
+    assert cache["features"][0] is cached_train_ds  # type: ignore[index]
+    assert m1 is not None and m2 is not None
+    assert m1["overall_test"]["rmse_frobenius"] == pytest.approx(
+        m2["overall_test"]["rmse_frobenius"], abs=1e-12
+    )
