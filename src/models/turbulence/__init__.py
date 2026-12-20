@@ -8,6 +8,13 @@ from src.models.turbulence.base import (
 )
 from src.models.turbulence.gen5_implicit_rans import ImplicitRansTBNN
 from src.models.turbulence.ling2016 import LingTBNN
+from src.models.turbulence.sparta2020 import (
+    SpaRTAClosure,
+    SpaRTAFitSummary,
+    build_monomial_exponents,
+    build_polynomial_library,
+    stlsq_solve,
+)
 from src.models.turbulence.uq_ensemble import (
     DeepEnsembleTBNN,
     HeteroscedasticTBNN,
@@ -25,8 +32,13 @@ __all__ = [
     "LingTBNN",
     "RealizabilityMode",
     "ResidualTBNN",
+    "SpaRTAClosure",
+    "SpaRTAFitSummary",
     "TBNNUncertaintyPrediction",
     "Wu2019OptimalNutTBNN",
     "_ResidualBlock",
     "_make_activation",
+    "build_monomial_exponents",
+    "build_polynomial_library",
+    "stlsq_solve",
 ]
