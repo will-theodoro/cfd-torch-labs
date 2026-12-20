@@ -192,6 +192,29 @@
 
 ---
 
+## Model Card: `sparta_closure`
+
+- **Class & Source:** `SpaRTAClosure` (`src/models/turbulence/sparta2020.py:217` `[code]`) — **Phase 2** Schmelzer, Dwight & Cinnella (2020) sparse symbolic turbulence closure discovered via Sequentially Thresholded Least Squares (`stlsq_solve`) over a bounded polynomial library of Pope (1975) scalar invariants, paired with a $k$-corrective frozen-RANS transport residual $R_k = 2 k \omega \, r_k(I)$ (`src/physics/turbulence/frozen_rans.py` `[code]`).
+- **Parameters (`[measured]`):** `0` neural-network weights; discovered closures typically retain `6`–`17` active symbolic anisotropy terms and `4`–`6` $R_k$ terms (`scripts/turbulence/discover_sparta_lgo.py` `[code]`).
+- **Symmetry & Realizability:** Static $O(3)$ (`pope5`, `< 1e-11` in `float64`); default `realizability_mode="none"` (supports `"project"` and `"hard_spectral"`); degenerate invariant columns (`col_rms < 1e-5`, e.g. $I_3, I_4 \equiv 0$ in 2D/unidirectional RANS) are permanently masked out during STLSQ.
+- **Export / ABI:** Compact JSON ABI v1.1 (`model_name: "sparta_closure"`, `export_sparta_json`) and zero-dependency C++17 inline header (`export_cpp_header`), verified end-to-end in `cfd-openfoam-tbnn` (`tbnnNonlinearSST`, `4.97 ms/iter` single-thread on 14,751 cells).
+- **Intended Use:**
+  - Interpretable, low-latency explicit algebraic Reynolds-stress closures (EARSM) for 3D `full-coupled-RANS` deployment in OpenFOAM.
+  - Addressing the ~40% $k_{\text{SST}}$ deficit via dissipation-bounded implicit $R_k$ injection ($\beta^*_{\text{eff}} = \max(\beta^* - 2 r_k, 0.3 \beta^*) > 0$).
+- **Out-of-Scope Uses:**
+  - Applying $R_k$ blindly on severely out-of-distribution separated shear layers where held-out $R^2(r_k) < 0$ (can extrapolate negative $r_k$ and dampen TKE; validate $R^2(r_k) > 0$ before enabling `injectRk`).
+  - Predictive uncertainty quantification (deterministic symbolic model).
+- **Model-Specific Limitations:**
+  - **Collinearity in pure shear:** In unidirectional duct RANS ($I_1 = -I_2$, $T^{(3)} = -T^{(4)}$), quadratic terms in $(I_1, I_2)$ remain collinear without ridge regularization (`ridge_alpha >= 1e-2`).
+  - **OOD $R_k$ extrapolation:** In 100% unseen `periodic_hills_lgo`, the 6-term symbolic anisotropy alone (`sparta_b_only`) cut OpenFOAM reattachment error by `-70.6%` ($x_r/H: 6.676 \to 5.271$ vs. DNS `4.684`), whereas $R_k$ had negative OOD $R^2(r_k)$ and required `injectRk=false`; on `square_duct_re2000` ($R^2(r_k) = +0.258$), `sparta_b_rk` broke the TKE ceiling (`k_relL2: 0.3862 -> 0.3630`), cut $U_x$ error by `-28.7%`, and cut secondary-flow error to `VW_relL2 = 0.6445`.
+- **Verification Gates:** `tests/models/test_sparta2020.py` (`float64` exact synthetic support/coefficient recovery `< 1e-10`, $SO(3)$ equivariance `< 1e-11`, positivity-preserving $R_k$ bounds, JSON/C++ export roundtrip).
+- **Reproduction Command:**
+  ```bash
+  uv run python scripts/turbulence/discover_sparta_lgo.py
+  ```
+
+---
+
 ## Model Card: `CFDNet` (Track 1 — 2D Navier–Stokes PINN)
 
 - **Class & Source:** `CFDNet` (`src/models/pinn/cfd_net.py:52` `[code]`) — Track 1 Physics-Informed Neural Network (`mlp`, Wang et al. 2021 `modified_mlp`, optional Tancik et al. 2020 Fourier features; `primitive` $(u, v, p)$ and exact divergence-free `streamfunction` $(\psi, p)$ formulations).

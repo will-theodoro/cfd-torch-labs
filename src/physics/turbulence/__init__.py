@@ -6,6 +6,12 @@ from src.physics.turbulence.conformal_uq import (
     extract_5dof_components,
     weighted_conformal_quantile,
 )
+from src.physics.turbulence.frozen_rans import (
+    RkTargetMode,
+    compute_boussinesq_production,
+    compute_frozen_rans_rk_target,
+    compute_tke_production,
+)
 from src.physics.turbulence.kinematics import (
     compute_boussinesq_anisotropy,
     compute_optimal_eddy_viscosity,
@@ -41,16 +47,20 @@ from src.physics.turbulence.wu2018_invariants import (
 )
 
 __all__ = [
+    "RkTargetMode",
     "WU2018_INVARIANT_NAMES",
     "anisotropy_eigenvalues",
     "anisotropy_from_reynolds_stress",
     "barycentric_coordinates",
     "barycentric_triangle_xy",
     "compute_boussinesq_anisotropy",
+    "compute_boussinesq_production",
+    "compute_frozen_rans_rk_target",
     "compute_optimal_eddy_viscosity",
     "compute_pope_invariants",
     "compute_pope_tensor_basis",
     "compute_rans_eddy_viscosity_anisotropy",
+    "compute_tke_production",
     "compute_wu2018_invariants",
     "decompose_velocity_gradient",
     "effective_eddy_viscosity_from_g1",
