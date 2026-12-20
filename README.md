@@ -52,9 +52,9 @@ End-to-end decoupled architecture (**`PyTorch → JSON ABI v1.1 / TorchScript �
 
 | Repository | Pipeline Stage | Core Scope & Interface Contract |
 | :--- | :--- | :--- |
-| **[`cfd-torch-labs`](https://github.com/will-theodoro/cfd-torch-labs)** *(this repo)* | **Training, `float64` V&V & UQ** | PyTorch PINNs & $SO(3)$-equivariant TBNN closures (Gen 0 → Gen 5), Lumley realizability, 5-DoF split-conformal UQ, 2D *a posteriori* duct solver, pure-Python OpenFOAM ASCII I/O, and `tbnn_weights.json` (ABI v1.1) / `tbnn_openfoam.pt` export. |
-| **[`cfd-kernels-rs`](https://github.com/will-theodoro/cfd-kernels-rs)** | **Rust / C-ABI Zero-LibTorch Inference** | High-performance Rust (`PyO3`/`maturin` + C-ABI v1.1) kernels for fast OpenFOAM field I/O, `float64` Pope/Wu tensor algebra, Lumley realizability, and zero-LibTorch TBNN + UQ inference from `tbnn_weights.json`. |
-| **[`cfd-openfoam-tbnn`](https://github.com/will-theodoro/cfd-openfoam-tbnn)** | **OpenFOAM-11 C++17 Closure** | Native OpenFOAM-11 (`wmake`) `tbnnNonlinearKE` `RASModel` and `tbnnFoam` solvers for coupled 3D *a posteriori* RANS validation with opt-in `USE_RUST_KERNELS` (C-ABI) and `USE_LIBTORCH` backends. |
+| **[`cfd-torch-labs`](https://github.com/will-theodoro/cfd-torch-labs)** *(this repo)* | **Training, SpaRTA & `float64` V&V** | PyTorch PINNs, $SO(3)$-equivariant TBNN closures (Gen 0 → Gen 5), Phase 2 **SpaRTA** sparse symbolic + $R_k$ discovery, Lumley realizability, 5-DoF split-conformal UQ, 2D differentiable duct solver, and `tbnn_weights.json` (ABI v1.1) / C++17 header export. |
+| **[`cfd-kernels-rs`](https://github.com/will-theodoro/cfd-kernels-rs)** | **Rust / C-ABI Zero-LibTorch Inference** | Zero-alloc Rayon Rust (`PyO3`/`maturin` + C-ABI v1.1) kernels achieving `< 3.1e-15` `float64` parity vs. PyTorch and up to **`1.85×`** speedup over 20-thread C++17 OpenMP (`8.50 ms/iter` for `LingTBNN` on 14,751 cells). |
+| **[`cfd-openfoam-tbnn`](https://github.com/will-theodoro/cfd-openfoam-tbnn)** | **OpenFOAM-11 / v2606 C++17 Closures** | Dual-lineage OpenFOAM (`wmake`) `tbnnNonlinearSST` (with implicit $R_k$ & `sstOrthogonal`/`optimalNut` modes), `tbnnNonlinearKE`, native `sparta_closure` evaluator, and wall-resolved 3D `full-coupled-RANS` validation cases. |
 
 ---
 
@@ -189,11 +189,36 @@ Pre-registered confirmatory cross-geometry generalization split (`configs/turbul
 </p>
 </details>
 
+### Phase 2 & 5 — Live 3D OpenFOAM `full-coupled-RANS` Validation (`SpaRTA + R_k` & Neural TBNNs)
+
+Exported `protocol-v1.1` neural closures and Phase 2 **SpaRTA** sparse symbolic laws ([`src/models/turbulence/sparta2020.py`](src/models/turbulence/sparta2020.py), [`scripts/turbulence/discover_sparta_lgo.py`](scripts/turbulence/discover_sparta_lgo.py)) were verified to **`< 3.1e-15` `float64` 3-way parity** (`PyTorch ↔ C++17 ↔ Rust C-ABI`) and coupled live inside **OpenFOAM v2606** (`tbnnNonlinearSST`, `full-coupled-RANS`, `0.00%` realizability violations, $\max|\operatorname{tr}(b)| \le 10^{-8}$) in [`cfd-openfoam-tbnn`](https://github.com/will-theodoro/cfd-openfoam-tbnn):
+
+<p align="center">
+  <img src="docs/figures/openfoam_3d_square_duct_validation.png" alt="OpenFOAM v2606 3D full-coupled-RANS square duct Re_b=2000 validation: DNS vs kOmegaSST vs DeepEnsembleTBNN vs SpaRTA+R_k" width="100%">
+  <br>
+  <em><b>3D <code>full-coupled-RANS</code> Square Duct (Re_b = 2000, 96×96 wall-resolved):</b> <code>SpaRTA + R_k</code> recovers all 8 Prandtl corner vortices (<code>r = +0.7973</code>, <code>VW rel-L2 = 0.6445</code>, <code>74.3%</code> DNS peak), reduces primary axial velocity error <code>U_x</code> by <b>-28.7%</b> (<code>0.1137 → 0.0811</code>), and breaks the ~40% SST TKE ceiling (<code>k rel-L2: 0.3862 → 0.3630</code>).</em>
+</p>
+
+<p align="center">
+  <img src="docs/figures/openfoam_3d_periodic_hills_validation.png" alt="OpenFOAM v2606 full-coupled-RANS 100% unseen Periodic Hills Re_H=5600 validation: DNS vs kOmegaSST vs 6-term SpaRTA" width="100%">
+  <br>
+  <em><b>100% Unseen LGO <code>full-coupled-RANS</code> Periodic Hills (Re_H = 5600, 99×149 wall-resolved):</b> A 6-term symbolic SpaRTA law (zero periodic-hills training cells, <code>4.97 ms/iter</code>) slashes recirculation reattachment error by <b>-70.6%</b> (<code>x_r/H: 6.676 → 5.271</code> vs. DNS <code>4.684</code>).</em>
+</p>
+
+| Benchmark (`full-coupled-RANS`, OpenFOAM v2606) | Closure | Primary Flow Metric vs. DNS | Secondary / Separation Metric vs. DNS | $k$ rel-$L_2$ | Inference (14.7k cells) |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| **Square Duct ($Re_b=2000$)** | `kOmegaSST` baseline | $U_x$ rel-$L_2$: `0.1137` | $(V,W)$ rel-$L_2$: `1.0000` ($r=0$) | `0.3862` | — |
+| **Square Duct ($Re_b=2000$)** | `DeepEnsembleTBNN (Wu-47)` (`sstOrthogonal`) | $U_x$ rel-$L_2$: `0.0942` (-17.1%) | $(V,W)$ rel-$L_2$: `0.7862` ($r=+0.8065$) | `0.3860` | `115.8 ms` (Rust 20t) |
+| **Square Duct ($Re_b=2000$)** | **`SpaRTA Symbolic + R_k`** (`injectRk=true`) | **$U_x$ rel-$L_2$: `0.0811` (-28.7%)** | **$(V,W)$ rel-$L_2$: `0.6445` ($r=+0.7973$)** | **`0.3630`** | **`4.97 ms`** (C++ 1t) |
+| **Periodic Hills ($Re_H=5600$, 100% unseen)** | `kOmegaSST` baseline | $U_{xy}$ rel-$L_2$: `0.1350` | $x_r/H = 6.676$ (`+1.991H` vs. `4.684`) | `0.4411` | — |
+| **Periodic Hills ($Re_H=5600$, 100% unseen)** | `LingTBNN (Pope-5)` (`sstOrthogonal`) | **$U_{xy}$ rel-$L_2$: `0.1258` (-6.8%)** | $x_r/H = 6.145$ (`+1.460H`, -26.7% err) | `0.4540` | **`8.50 ms`** (Rust 20t) |
+| **Periodic Hills ($Re_H=5600$, 100% unseen)** | **`SpaRTA 6-Term Symbolic`** (`injectRk=false`) | $U_{xy}$ rel-$L_2$: `0.1318` (-2.4%) | **$x_r/H = 5.271$ (`+0.586H`, -70.6% err)** | `0.4576` | **`4.97 ms`** (C++ 1t) |
+
 ### Limitations & Threats to Validity
 
 To keep scientific claims transparent and reproducible:
-1. **Reduced 2D vs Full 3D RANS Coupling:** The PyTorch *a posteriori* duct solver solves the 2D cross-sectional vorticity–streamfunction PDE with frozen streamwise momentum $U(y,z)$ and RANS $k(y,z)$; it does not solve coupled 3D $U, k, \varepsilon/\omega$ transport. On real McConkey `duct_Re2000`, the 23% RANS-vs-DNS $k$ discrepancy accounts for a large share of the remaining `66.9%` rel-$L_2$ gap against DNS `u_ref` (motivating Phase 2 $R_k$ TKE correction and full 3D OpenFOAM validation in `cfd-openfoam-tbnn`).
-2. **A Priori vs A Posteriori Coupling Gap:** All multi-geometry `periodic_hills` results are *a priori* evaluations on frozen $k$-$\omega$ SST inputs; lower *a priori* $b_{ij}$ RMSE does not automatically guarantee lower *a posteriori* velocity error once coupled into a full 3D RANS solver.
+1. **2D Differentiable vs. Full 3D OpenFOAM Coupling:** Inside `cfd-torch-labs`, the PyTorch differentiable duct solver runs in `semi-coupled` mode (2D vorticity–streamfunction with frozen streamwise $U(y,z)$ and RANS $k(y,z)$). Full 3D `full-coupled-RANS` validation (solving coupled $U, p, k, \omega$ with nonlinear stress + implicit $R_k$) is now executed in [`cfd-openfoam-tbnn`](https://github.com/will-theodoro/cfd-openfoam-tbnn) on both `squareDuct_Re2000_SST` and `periodicHills_Re5600_SST`; modifying the linear shear component (`optimalNut`/`sstDefect`) without a well-generalizing $R_k$ triggers TKE collapse due to the ~40% $k_{\text{SST}}$ deficit, whereas `sstOrthogonal` is unconditionally stable across both flows.
+2. **A Priori vs. A Posteriori & OOD $R_k$ Gap:** Lower *a priori* $b_{ij}$ RMSE does not automatically guarantee lower *a posteriori* velocity error (on unseen `periodic_hills`, 6-term `SpaRTA` and `LingTBNN Pope-5` outperformed `DeepEnsembleTBNN Wu-47` in live 3D OpenFOAM). Likewise, pointwise algebraic $R_k$ broke the TKE ceiling in-family (`square_duct`, $R^2(r_k)=+0.258$) but extrapolated negatively on 100% unseen separated shear layers (`periodic_hills`, $R^2(r_k)<0$), motivating Phase 3 non-local Graph-TBNNs and Phase 4 FIML.
 3. **Out-of-Distribution UQ Shift:** Split-conformal calibration guarantees nominal coverage only under exchangeability (`Val` and `Test` from the same distribution). Under severe cross-geometry shift (`periodic_hills` unseen), conformal calibration on training-family `Val` reduces undercoverage but does not eliminate domain-shift miscalibration.
 4. **Hardware & CI Scope:** GitHub Actions CI executes the full CPU-compatible `pytest` suite (skipping only the CUDA-only telemetry/VRAM guards, which run automatically on CUDA GPUs; check `uv run pytest --collect-only -q` for the live count) on `ubuntu-latest` using zero-download fixtures and synthetic/MMS tests; real McConkey DNS/LES benchmarks require local Kaggle credentials (~850 MB CSVs) and were measured locally on CUDA (`float32` training, `float64` physics/solver checks). Cross-platform GPU differences (CUDA vs Apple MPS vs CPU) can shift single-seed PINN/TBNN runs by a few percent.
 5. **Synthetic Constitutive Benchmarks:** Synthetic square-duct cases are strictly software/constitutive verification harnesses, not evidence of physical turbulence modeling generalization.
@@ -365,6 +390,7 @@ The formulations, tensor bases, benchmarks, and probabilistic architectures impl
 - **Wu, J., Xiao, H., Sun, R., & Wang, Q. (2019).** *Reynolds-averaged Navier–Stokes equations with explicit data-driven Reynolds stress closure can be ill-conditioned.* Journal of Fluid Mechanics, 869, 553–586.
 - **Geneva, N., & Zabaras, N. (2019).** *Quantifying model form uncertainty in Reynolds-averaged turbulence models with Bayesian deep neural networks.* Journal of Computational Physics, 383, 125–147.
 - **Kaandorp, M. L. A., & Dwight, R. P. (2020).** *Data-driven modelling of the Reynolds stress tensor using random forests with invariance.* Computers & Fluids, 202, 104497.
+- **Schmelzer, M., Dwight, R. P., & Cinnella, P. (2020).** *Discovery of algebraic Reynolds-stress models using sparse symbolic regression.* Flow, Turbulence and Combustion, 104, 579–603.
 - **Seitzer, M., Tavakoli, A., Antic, D., & Martius, G. (2022).** *On the pitfalls of heteroscedastic uncertainty estimation with probabilistic neural networks.* International Conference on Learning Representations (ICLR).
 
 ### Benchmarks & DNS/RANS Turbulence Datasets
